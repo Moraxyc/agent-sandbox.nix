@@ -171,6 +171,10 @@ opencode-sandboxed --server http://127.0.0.1:49376
 | `rwFiles` | no | Individual files the agent can read and write |
 | `roDirs` | no | Directories the agent can read but not write (for example signed binaries, reference source trees, secret stores) |
 | `roFiles` | no | Individual files the agent can read but not write (for example `~/.config/git/config` for the git identity, see [Setting your git identity](#setting-your-git-identity) |
+| `optionalRwDirs` | no | Like `rwDirs`, but skipped when a referenced env var is unset/empty or the path does not exist |
+| `optionalRwFiles` | no | Like `rwFiles`, but skipped when a referenced env var is unset/empty or the path does not exist |
+| `optionalRoDirs` | no | Like `roDirs`, but skipped when a referenced env var is unset/empty or the path does not exist |
+| `optionalRoFiles` | no | Like `roFiles`, but skipped when a referenced env var is unset/empty or the path does not exist |
 | `maskedDirs` | no | Directories inside an exposed path that the agent cannot read or write (for example `"$PWD/secrets"`). See [Masked paths](#masked-paths). |
 | `maskedFiles` | no | Files inside an exposed path that the agent cannot read or write (for example `"$PWD/.env"`). See [Masked paths](#masked-paths). |
 | `env` | no | Additional environment variables, as an attrset |
