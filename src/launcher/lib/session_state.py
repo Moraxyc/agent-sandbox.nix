@@ -5,6 +5,7 @@ import select
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -258,6 +259,36 @@ def create_proxy_state(
     return ProxyState(port=port, pid=process.pid)
 
 
+def _populate_nss_db(
+    certutil: Path, database_dir: Path, ca_cert: Path, reported_dir: Path
+) -> None:
+    database = f"sql:{database_dir}"
+    for args in (
+        ["-N", "--empty-password"],
+        ["-A", "-t", "C,,", "-n", "sandbox-proxy", "-i", str(ca_cert)],
+    ):
+        result = subprocess.run(
+            [str(certutil), "-d", database, *args],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            raise SystemExit(
+                f"{ERROR_PREFIX} could not trust the sandbox proxy CA in {reported_dir}: "
+                f"certutil {args[0]} exited with status {result.returncode}: "
+                f"{result.stderr.strip()}"
+            )
+
+
+def _nss_db_staging_parents() -> tuple[Path, ...]:
+    candidates: list[Path] = []
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime_dir:
+        candidates.append(Path(runtime_dir))
+    candidates.append(Path("/dev/shm"))
+    return tuple(path for path in candidates if path.is_dir())
+
+
 def create_nss_db(spec: SandboxBuildSpecLinux, session_dir: Path) -> Path | None:
     certutil = spec.dependencies.certutil
     if (
@@ -268,22 +299,26 @@ def create_nss_db(spec: SandboxBuildSpecLinux, session_dir: Path) -> Path | None
         return None
 
     nss_db = _create_sandbox_dir(session_dir, NSS_DB)
-    database = f"sql:{nss_db}"
-    for args in (
-        ["-N", "--empty-password"],
-        ["-A", "-t", "C,,", "-n", "sandbox-proxy", "-i", str(session_dir / CA_CERT)],
-    ):
-        result = subprocess.run(
-            [str(certutil), "-d", database, *args],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            raise SystemExit(
-                f"{ERROR_PREFIX} could not trust the sandbox proxy CA in {nss_db}: "
-                f"certutil {args[0]} exited with status {result.returncode}: "
-                f"{result.stderr.strip()}"
-            )
+    ca_cert = session_dir / CA_CERT
+
+    # SQLite-backed NSS databases fdatasync heavily during initialisation and CA
+    # import; on copy-on-write filesystems like Btrfs that blocks launch for
+    # seconds. Stage on tmpfs when available and copy the finished files over.
+    for parent in _nss_db_staging_parents():
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="agent-sandbox-nssdb-", dir=parent
+            ) as staging:
+                staging_dir = Path(staging)
+                _populate_nss_db(certutil, staging_dir, ca_cert, nss_db)
+                for entry in staging_dir.iterdir():
+                    if entry.is_file():
+                        shutil.copy2(entry, nss_db / entry.name)
+                return nss_db
+        except OSError:
+            continue
+
+    _populate_nss_db(certutil, nss_db, ca_cert, nss_db)
     return nss_db
 
 
