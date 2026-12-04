@@ -141,6 +141,7 @@ class SandboxBuildSpec:
     allow_unix_sockets: bool
     allow_headless_browsers: tuple[str, ...]
     allow_gpu: bool
+    scan_inner_symlinks: bool
     java_proxy_integration: bool
     # Unexpanded: "$HOME/.claude" is not a path yet. They become Path in
     # host_state.
@@ -194,6 +195,7 @@ class _CommonBuildSpec(TypedDict):
     allow_unix_sockets: bool
     allow_headless_browsers: tuple[str, ...]
     allow_gpu: bool
+    scan_inner_symlinks: bool
     java_proxy_integration: bool
     rw_dirs: tuple[str, ...]
     rw_files: tuple[str, ...]
@@ -242,6 +244,7 @@ def _common_build_spec(data: Mapping[str, Any]) -> _CommonBuildSpec:
         allow_unix_sockets=data["allow_unix_sockets"],
         allow_headless_browsers=tuple(data["allow_headless_browsers"]),
         allow_gpu=data["allow_gpu"],
+        scan_inner_symlinks=data["scan_inner_symlinks"],
         java_proxy_integration=data["java_proxy_integration"],
         rw_dirs=tuple(data["rw_dirs"]),
         rw_files=tuple(data["rw_files"]),
