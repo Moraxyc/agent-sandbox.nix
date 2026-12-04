@@ -126,7 +126,9 @@ def _path_is_socket(path: Path) -> bool:
         return False
 
 
-def _expand_env_var(reference: str, environ: dict[str, str]) -> str:
+def _expand_env_var(
+    reference: str, environ: dict[str, str], *, allow_missing: bool = False
+) -> str | None:
     _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
     if reference.startswith("{"):
         name = reference[1:-1]
@@ -136,14 +138,20 @@ def _expand_env_var(reference: str, environ: dict[str, str]) -> str:
         raise ValueError(f"unsupported expansion '${{{name}}}'")
     value = environ.get(name)
     if value is None:
+        if allow_missing:
+            return None
         raise ValueError(f"${name} is not set in the environment")
+    if allow_missing and value == "":
+        return None
     return value
 
 
-def _expand_path(unexpanded: str, environ: dict[str, str]) -> Path:
+def _expand_path_maybe(
+    unexpanded: str, environ: dict[str, str], *, allow_missing: bool = False
+) -> Path | None:
     """Expand `$VAR`, `${VAR}` and a leading `~`, and nothing else. There is
-    no command substitution, and an undefined variable is fatal rather than
-    empty."""
+    no command substitution, and an undefined variable is fatal unless
+    allow_missing is True (for optional binds)."""
     # The braced alternative is permissive on purpose, so unsupported forms
     # like ${VAR:-default} are refused by name rather than passed through.
     _BASH_VAR_EXPANSION = re.compile(r"\$(\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)")
@@ -166,7 +174,11 @@ def _expand_path(unexpanded: str, environ: dict[str, str]) -> Path:
         for match in matches:
             literal = unexpanded[position : match.start()]
             reference = match.group(1)
-            value = _expand_env_var(reference, environ)
+            value = _expand_env_var(
+                reference, environ, allow_missing=allow_missing
+            )
+            if value is None:
+                return None
             parts.append(literal)
             parts.append(value)
             position = match.end()
@@ -176,6 +188,12 @@ def _expand_path(unexpanded: str, environ: dict[str, str]) -> Path:
 
     expanded = "".join(parts)
     return Path(expanded)
+
+
+def _expand_path(unexpanded: str, environ: dict[str, str]) -> Path:
+    expanded = _expand_path_maybe(unexpanded, environ, allow_missing=False)
+    assert expanded is not None
+    return expanded
 
 
 def _get_inner_symlinks(
@@ -238,11 +256,16 @@ def _get_declared_paths(
     masked: Sequence[MaskedPath],
     *,
     scan_inner_symlinks: bool = True,
+    optional: bool = False,
 ) -> list[DeclaredPath]:
     environ = dict(os.environ)
     paths: list[DeclaredPath] = []
     for unexpanded in declared:
-        expanded = _expand_path(unexpanded, environ)
+        expanded = _expand_path_maybe(
+            unexpanded, environ, allow_missing=optional
+        )
+        if expanded is None:
+            continue
         parent_symlinks: tuple[Symlink, ...] = ()
         hops: tuple[Path, ...] = ()
         unfollowed_symlink: str | None = None
@@ -255,6 +278,13 @@ def _get_declared_paths(
                 parent_symlinks = resolved.parent_symlinks
                 hops = resolved.hops
         exists = _path_exists(expanded)
+        if (
+            optional
+            and expanded.is_absolute()
+            and unfollowed_symlink is None
+            and not exists
+        ):
+            continue
         path: DeclaredPath
         match kind:
             case "dir":
@@ -532,11 +562,33 @@ def _common_host_state(
     declared_paths += _get_declared_paths(
         spec.rw_dirs, "rw", "dir", masked_paths, scan_inner_symlinks=spec.scan_inner_symlinks
     )
+    declared_paths += _get_declared_paths(
+        spec.optional_rw_dirs,
+        "rw",
+        "dir",
+        masked_paths,
+        scan_inner_symlinks=spec.scan_inner_symlinks,
+        optional=True,
+    )
     declared_paths += _get_declared_paths(spec.rw_files, "rw", "file", masked_paths)
+    declared_paths += _get_declared_paths(
+        spec.optional_rw_files, "rw", "file", masked_paths, optional=True
+    )
     declared_paths += _get_declared_paths(
         spec.ro_dirs, "ro", "dir", masked_paths, scan_inner_symlinks=spec.scan_inner_symlinks
     )
+    declared_paths += _get_declared_paths(
+        spec.optional_ro_dirs,
+        "ro",
+        "dir",
+        masked_paths,
+        scan_inner_symlinks=spec.scan_inner_symlinks,
+        optional=True,
+    )
     declared_paths += _get_declared_paths(spec.ro_files, "ro", "file", masked_paths)
+    declared_paths += _get_declared_paths(
+        spec.optional_ro_files, "ro", "file", masked_paths, optional=True
+    )
 
     git_masked = False
     if workspace_dir.is_absolute():

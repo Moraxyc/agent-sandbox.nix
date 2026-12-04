@@ -131,3 +131,47 @@ def test_scan_inner_symlinks_false_skips_directory_walk(tmp_path: Path) -> None:
     assert isinstance(skipped[0], DeclaredDir)
     assert len(scanned[0].inner_symlinks) == 1
     assert skipped[0].inner_symlinks == ()
+
+
+def test_optional_declared_paths_skip_missing_env_empty_env_and_absent_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    real = Path(os.path.realpath(tmp_path))
+    existing = real / "existing"
+    existing.mkdir()
+    dangling = real / "dangling"
+    dangling.symlink_to(real / "missing-target")
+
+    monkeypatch.delenv("OPTIONAL_UNSET", raising=False)
+    monkeypatch.setenv("OPTIONAL_EMPTY", "")
+    monkeypatch.setenv("OPTIONAL_PRESENT", str(existing))
+
+    result = _get_declared_paths(
+        [
+            "$OPTIONAL_UNSET",
+            "$OPTIONAL_UNSET/sub",
+            "$OPTIONAL_EMPTY",
+            str(real / "missing"),
+            str(dangling),
+            "$OPTIONAL_PRESENT",
+        ],
+        "rw",
+        "dir",
+        (),
+        optional=True,
+    )
+
+    assert len(result) == 1
+    assert result[0].unexpanded_path == "$OPTIONAL_PRESENT"
+    assert result[0].expanded_path == existing
+
+
+def test_optional_declared_paths_still_reject_unsupported_expansion() -> None:
+    with pytest.raises(SystemExit, match="unsupported expansion"):
+        _get_declared_paths(["${OPTIONAL_VAR:-fallback}"], "ro", "file", (), optional=True)
+
+
+def test_optional_declared_paths_keep_literal_relative_paths_for_refusal() -> None:
+    result = _get_declared_paths(["relative/path"], "ro", "file", (), optional=True)
+    assert len(result) == 1
+    assert result[0].expanded_path == Path("relative/path")
