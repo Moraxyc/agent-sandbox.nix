@@ -96,6 +96,8 @@ class HostStateLinux(HostState):
     machine: str
     ipv6_available: bool
     no_new_privs: bool
+    gpu_dev_paths: tuple[Path, ...]
+    gpu_ro_paths: tuple[Path, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -649,11 +651,44 @@ def get_unexposed_masks(host: HostState) -> list[MaskedPath]:
     ]
 
 
+def _glob_sorted(directory: Path, pattern: str) -> list[Path]:
+    try:
+        return sorted(directory.glob(pattern))
+    except OSError:
+        return []
+
+
+def _get_gpu_paths(allow_gpu: bool) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    if not allow_gpu:
+        return (), ()
+    dev_candidates = [
+        *_glob_sorted(Path("/dev"), "nvidia[0-9]*"),
+        Path("/dev/nvidiactl"),
+        Path("/dev/nvidia-modeset"),
+        Path("/dev/nvidia-uvm"),
+        Path("/dev/nvidia-uvm-tools"),
+        Path("/dev/nvidia-caps"),
+        Path("/dev/dri"),
+        Path("/dev/kfd"),
+    ]
+    ro_candidates = [
+        Path("/run/opengl-driver"),
+        Path("/run/opengl-driver-32"),
+        Path("/sys/dev/char"),
+        *_glob_sorted(Path("/sys/devices"), "pci*"),
+    ]
+    return (
+        tuple(path for path in dev_candidates if _path_exists(path)),
+        tuple(path for path in ro_candidates if _path_exists(path)),
+    )
+
+
 def read_host_state_linux(spec: SandboxBuildSpecLinux) -> HostStateLinux:
     if _path_is_file(SYSTEMD_RESOLV_CONF):
         systemd_resolv_conf = SYSTEMD_RESOLV_CONF
     else:
         systemd_resolv_conf = None
+    gpu_dev_paths, gpu_ro_paths = _get_gpu_paths(spec.allow_gpu)
     return HostStateLinux(
         **_common_host_state(spec),
         resolv_conf_names_loopback=_resolv_conf_names_loopback(),
@@ -661,6 +696,8 @@ def read_host_state_linux(spec: SandboxBuildSpecLinux) -> HostStateLinux:
         machine=os.uname().machine,
         ipv6_available=_path_exists(IPV6_SYSCTL_DIR),
         no_new_privs=_read_no_new_privs(),
+        gpu_dev_paths=gpu_dev_paths,
+        gpu_ro_paths=gpu_ro_paths,
     )
 
 

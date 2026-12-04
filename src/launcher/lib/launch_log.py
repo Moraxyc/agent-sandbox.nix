@@ -104,6 +104,7 @@ def write_launch_request(
             _field("platform", spec.platform),
             _field("network", network),
             _field("allowNix", str(spec.allow_nix).lower()),
+            _field("allowGpu", str(spec.allow_gpu).lower()),
             _field("allowUnixSockets", str(spec.allow_unix_sockets).lower()),
             _list_field("allowHeadlessBrowsers", spec.allow_headless_browsers),
             _field("javaProxyIntegration", str(spec.java_proxy_integration).lower()),

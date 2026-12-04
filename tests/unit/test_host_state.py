@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from launcher.lib.host_state import (
+    _get_gpu_paths,
     _parse_nix_sandbox_setting,
     _parse_nix_user_is_trusted,
     _get_workspace_dir,
@@ -104,3 +105,7 @@ def test_a_symlinked_workspace_resolves_to_its_physical_path(tmp_path: Path) -> 
     link.symlink_to(real)
 
     assert _get_workspace_dir("$PWD", {"PWD": str(link)}) == real
+
+
+def test_gpu_paths_are_empty_when_disabled() -> None:
+    assert _get_gpu_paths(False) == ((), ())

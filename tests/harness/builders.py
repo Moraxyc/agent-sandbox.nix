@@ -21,6 +21,7 @@ _SESSION_DIR = Path("/sessions/20260101-000000-1-sandboxed-agent")
 def make_spec_linux(
     *,
     allow_nix: bool = False,
+    allow_gpu: bool = False,
     allowed_host_ports: tuple[int, ...] | None = (),
     published_ports: tuple[PublishedPort, ...] = (),
     openssl: Path | None = None,
@@ -34,6 +35,7 @@ def make_spec_linux(
         allow_nix=allow_nix,
         allow_unix_sockets=allow_nix,
         allow_headless_browsers=(),
+        allow_gpu=allow_gpu,
         java_proxy_integration=False,
         rw_dirs=(),
         rw_files=(),
@@ -89,6 +91,7 @@ def make_spec_darwin(
         allow_nix=allow_nix,
         allow_unix_sockets=allow_unix_sockets,
         allow_headless_browsers=(),
+        allow_gpu=False,
         java_proxy_integration=False,
         rw_dirs=(),
         rw_files=(),
@@ -169,6 +172,8 @@ def make_host_linux(
     machine: str = "x86_64",
     ipv6_available: bool = True,
     no_new_privs: bool = False,
+    gpu_dev_paths: tuple[Path, ...] = (),
+    gpu_ro_paths: tuple[Path, ...] = (),
 ) -> HostStateLinux:
     return HostStateLinux(
         workspace_dir=_HOME / "project",
@@ -193,6 +198,8 @@ def make_host_linux(
         machine=machine,
         ipv6_available=ipv6_available,
         no_new_privs=no_new_privs,
+        gpu_dev_paths=gpu_dev_paths,
+        gpu_ro_paths=gpu_ro_paths,
     )
 
 

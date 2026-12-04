@@ -192,3 +192,23 @@ def test_git_enabled_is_set_only_when_git_is_usable() -> None:
 
     assert "AGENT_SANDBOX_GIT_ENABLED=1" in with_git
     assert not any(arg.startswith("AGENT_SANDBOX_GIT_ENABLED=") for arg in without_git)
+
+
+def test_gpu_binds_are_injected_after_dev_when_enabled() -> None:
+    dri = Path("/dev/dri")
+    driver = Path("/run/opengl-driver")
+    host = make_host_linux(gpu_dev_paths=(dri,), gpu_ro_paths=(driver,))
+
+    enabled = compute_launch_config(
+        make_spec_linux(allow_gpu=True), host, make_session()
+    ).bwrap_args
+    disabled = compute_launch_config(
+        make_spec_linux(allow_gpu=False), host, make_session()
+    ).bwrap_args
+
+    assert _contains_run(
+        enabled,
+        ["--dev", "/dev", "--dev-bind", str(dri), str(dri), "--ro-bind", str(driver), str(driver)],
+    )
+    assert "--dev-bind" not in disabled
+    assert str(driver) not in disabled
