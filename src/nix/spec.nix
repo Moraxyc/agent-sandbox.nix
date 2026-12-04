@@ -11,6 +11,7 @@
   allowNix,
   allowUnixSockets,
   allowHeadlessBrowsers,
+  allowGpu,
   javaProxyIntegration,
   rwDirs,
   rwFiles,
@@ -127,6 +128,7 @@ let
     allow_nix = allowNix;
     allow_unix_sockets = allowUnixSockets;
     allow_headless_browsers = allowHeadlessBrowsers;
+    allow_gpu = allowGpu;
     java_proxy_integration = javaProxyIntegration;
     rw_dirs = rwDirs;
     rw_files = rwFiles;
