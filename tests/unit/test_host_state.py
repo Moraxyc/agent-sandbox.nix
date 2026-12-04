@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from launcher.lib.host_state import (
+    DeclaredDir,
+    _get_declared_paths,
     _get_gpu_paths,
     _parse_nix_sandbox_setting,
     _parse_nix_user_is_trusted,
@@ -109,3 +111,23 @@ def test_a_symlinked_workspace_resolves_to_its_physical_path(tmp_path: Path) -> 
 
 def test_gpu_paths_are_empty_when_disabled() -> None:
     assert _get_gpu_paths(False) == ((), ())
+
+
+def test_scan_inner_symlinks_false_skips_directory_walk(tmp_path: Path) -> None:
+    declared_dir = tmp_path / "dir"
+    declared_dir.mkdir()
+    target = tmp_path / "target"
+    target.touch()
+    (declared_dir / "link").symlink_to(target)
+
+    scanned = _get_declared_paths(
+        [str(declared_dir)], "ro", "dir", (), scan_inner_symlinks=True
+    )
+    skipped = _get_declared_paths(
+        [str(declared_dir)], "ro", "dir", (), scan_inner_symlinks=False
+    )
+
+    assert isinstance(scanned[0], DeclaredDir)
+    assert isinstance(skipped[0], DeclaredDir)
+    assert len(scanned[0].inner_symlinks) == 1
+    assert skipped[0].inner_symlinks == ()

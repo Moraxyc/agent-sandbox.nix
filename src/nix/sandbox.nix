@@ -96,6 +96,7 @@ let
       allowUnixSockets,
       allowHeadlessBrowsers,
       allowGpu,
+      scanInnerSymlinks,
       javaProxyIntegration,
       workspaceDir,
       proxyRedirects,
@@ -107,17 +108,19 @@ let
           builtins.seq allowUnixSockets (
             builtins.seq allowHeadlessBrowsers (
               builtins.seq allowGpu (
-                builtins.seq javaProxyIntegration (
-                  builtins.seq workspaceDir (
-                    builtins.seq proxyRedirects (
-                      builtins.seq injectedCredentials (
-                        pkgs.runCommand outName { meta.mainProgram = outName; } ''
-                          mkdir -p $out/bin
-                          install -m755 ${launchScript} $out/bin/${outName}
-                        ''
-                        // {
-                          buildSpec = buildSpec;
-                        }
+                builtins.seq scanInnerSymlinks (
+                  builtins.seq javaProxyIntegration (
+                    builtins.seq workspaceDir (
+                      builtins.seq proxyRedirects (
+                        builtins.seq injectedCredentials (
+                          pkgs.runCommand outName { meta.mainProgram = outName; } ''
+                            mkdir -p $out/bin
+                            install -m755 ${launchScript} $out/bin/${outName}
+                          ''
+                          // {
+                            buildSpec = buildSpec;
+                          }
+                        )
                       )
                     )
                   )
@@ -138,6 +141,7 @@ in
   allowUnixSockets ? false,
   allowHeadlessBrowsers ? [ ],
   allowGpu ? false,
+  scanInnerSymlinks ? true,
   javaProxyIntegration ? false,
   rwDirs ? [ ],
   rwFiles ? [ ],
@@ -189,6 +193,8 @@ let
 
   validatedAllowGpu = validate.validateAllowGpu allowGpu;
 
+  validatedScanInnerSymlinks = validate.validateScanInnerSymlinks scanInnerSymlinks;
+
   validatedJavaProxyIntegration = validate.validateJavaProxyIntegration {
     javaProxyIntegration = javaProxyIntegration;
     allowedDomains = allowedDomains;
@@ -234,6 +240,7 @@ let
     allowUnixSockets = validatedAllowUnixSockets;
     allowHeadlessBrowsers = validatedAllowHeadlessBrowsers;
     allowGpu = validatedAllowGpu;
+    scanInnerSymlinks = validatedScanInnerSymlinks;
     javaProxyIntegration = validatedJavaProxyIntegration;
     closurePathsFile = closurePathsFile;
     preEntryScript = scripts.preEntryScript;
@@ -271,6 +278,7 @@ mkWrapper {
   allowUnixSockets = validatedAllowUnixSockets;
   allowHeadlessBrowsers = validatedAllowHeadlessBrowsers;
   allowGpu = validatedAllowGpu;
+  scanInnerSymlinks = validatedScanInnerSymlinks;
   javaProxyIntegration = validatedJavaProxyIntegration;
   workspaceDir = validatedWorkspaceDir;
   proxyRedirects = validatedProxyRedirects;

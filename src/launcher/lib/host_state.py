@@ -236,6 +236,8 @@ def _get_declared_paths(
     mode: Literal["rw", "ro"],
     kind: Literal["dir", "file"],
     masked: Sequence[MaskedPath],
+    *,
+    scan_inner_symlinks: bool = True,
 ) -> list[DeclaredPath]:
     environ = dict(os.environ)
     paths: list[DeclaredPath] = []
@@ -256,7 +258,7 @@ def _get_declared_paths(
         path: DeclaredPath
         match kind:
             case "dir":
-                if expanded.is_absolute():
+                if scan_inner_symlinks and expanded.is_absolute():
                     inner_symlinks = _get_inner_symlinks(expanded, masked, None)
                 else:
                     inner_symlinks = ()
@@ -527,9 +529,13 @@ def _common_host_state(
     masked_paths += _get_masked_paths(spec.masked_files, "file", git)
 
     declared_paths: list[DeclaredPath] = []
-    declared_paths += _get_declared_paths(spec.rw_dirs, "rw", "dir", masked_paths)
+    declared_paths += _get_declared_paths(
+        spec.rw_dirs, "rw", "dir", masked_paths, scan_inner_symlinks=spec.scan_inner_symlinks
+    )
     declared_paths += _get_declared_paths(spec.rw_files, "rw", "file", masked_paths)
-    declared_paths += _get_declared_paths(spec.ro_dirs, "ro", "dir", masked_paths)
+    declared_paths += _get_declared_paths(
+        spec.ro_dirs, "ro", "dir", masked_paths, scan_inner_symlinks=spec.scan_inner_symlinks
+    )
     declared_paths += _get_declared_paths(spec.ro_files, "ro", "file", masked_paths)
 
     git_masked = False

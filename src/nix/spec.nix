@@ -12,6 +12,7 @@
   allowUnixSockets,
   allowHeadlessBrowsers,
   allowGpu,
+  scanInnerSymlinks,
   javaProxyIntegration,
   rwDirs,
   rwFiles,
@@ -129,6 +130,7 @@ let
     allow_unix_sockets = allowUnixSockets;
     allow_headless_browsers = allowHeadlessBrowsers;
     allow_gpu = allowGpu;
+    scan_inner_symlinks = scanInnerSymlinks;
     java_proxy_integration = javaProxyIntegration;
     rw_dirs = rwDirs;
     rw_files = rwFiles;
