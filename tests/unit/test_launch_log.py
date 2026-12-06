@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from harness.builders import make_host_darwin, make_session_darwin, make_spec_darwin
-from launcher.lib.build_spec import CredentialHostSpec, InjectedCredentialSpec
+from launcher.lib.build_spec import AllowedSshHost, CredentialHostSpec, InjectedCredentialSpec
 from launcher.lib.host_state import _get_declared_paths
 from launcher.lib.launch_config.shared import get_sessions_root_warnings
 from launcher.lib.launch_log import (
@@ -59,6 +59,26 @@ def test_the_request_records_injected_credentials_without_their_placeholders(
     text = log.read_text()
     assert "injectedCredentials:\n  TEST_TOKEN -> a.test (bearer), b.test (header X-Test)\n" in text
     assert "test-placeholder" not in text
+
+
+def test_the_request_records_ssh_settings(tmp_path: Path) -> None:
+    log = tmp_path / "launch.log"
+    spec = make_spec_darwin(
+        allow_ssh=True,
+        allow_ssh_agent=True,
+        allow_unix_sockets=True,
+        allowed_ssh_hosts=(
+            AllowedSshHost(host="github.com", port=22),
+            AllowedSshHost(host="2001:db8::1", port=2222),
+        ),
+    )
+
+    write_launch_request(log, tmp_path, Path("/spec.json"), spec, tmp_path, NOW)
+
+    text = log.read_text()
+    assert "allowSsh:          true" in text
+    assert "allowSshAgent:     true" in text
+    assert "allowedSshHosts:   github.com:22, [2001:db8::1]:2222" in text
 
 
 def test_the_request_records_no_injected_credentials(tmp_path: Path) -> None:
