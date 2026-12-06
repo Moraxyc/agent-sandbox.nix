@@ -34,12 +34,12 @@
   closurePathsFile,
   preEntryScript,
   bashWrapper,
+  sandboxProxy,
   allowedDomains,
   _proxyRedirects ? { },
   injectedCredentials ? { },
 }:
 let
-  sandboxProxy = import ./proxy.nix { pkgs = pkgs; };
   # The proxy's JSON config: { "domain": "*" | ["GET","HEAD"], ... }. A
   # plain list means every domain gets "*".
   mkAllowlistFile =
