@@ -14,9 +14,12 @@ from launcher.lib.constants import (
     NO_PROXY_HOSTS,
     PASSWD,
     SANDBOX_CA_CERT,
+    SANDBOX_HOST_SSH_CONFIG,
     SANDBOX_JAVA_TRUSTSTORE,
+    SANDBOX_SSH_AGENT_SOCK,
     SECCOMP_FD,
     SECCOMP_FILTER,
+    SSH_CONFIG,
     WARN_PREFIX,
 )
 from launcher.lib.git_state import (
@@ -41,7 +44,10 @@ from launcher.lib.launch_config.shared import (
     SandboxLaunchConfig,
     get_java_proxy_env,
     get_sessions_root_warnings,
+    get_ssh_agent_warnings,
     is_already_bound,
+    is_path_declared,
+    render_ssh_tunnel_config,
 )
 from launcher.lib.session_state import SessionState
 
@@ -149,6 +155,8 @@ def _get_computed_env(
         pairs.append("AGENT_SANDBOX_GIT_ENABLED=1")
     if host.nix_daemon_socket is not None:
         pairs.append(f"NIX_DAEMON_SOCKET_PATH={host.nix_daemon_socket}")
+    if host.ssh_agent_socket is not None:
+        pairs.append(f"SSH_AUTH_SOCK={SANDBOX_SSH_AGENT_SOCK}")
 
     if session.proxy is None:
         return pairs + [
@@ -189,6 +197,7 @@ def _get_bwrap_args(
     git: GitState | None,
     binds: DeclaredBinds,
     git_args: Sequence[str],
+    has_ssh_tunnel_config: bool,
 ) -> list[str]:
     args: list[str] = []
 
@@ -263,6 +272,38 @@ def _get_bwrap_args(
         daemon_socket = str(host.nix_daemon_socket)
         args += ["--ro-bind", daemon_socket, daemon_socket]
 
+    # Single-socket bind only: never expose the socket's parent directory
+    # (often /run/user/$UID), which holds unrelated per-user daemons.
+    if host.ssh_agent_socket is not None:
+        args += ["--ro-bind", str(host.ssh_agent_socket), SANDBOX_SSH_AGENT_SOCK]
+
+    sandbox_ssh_dir = host.real_home / ".ssh"
+    if has_ssh_tunnel_config:
+        if host.ssh_config is not None:
+            args += ["--ro-bind", str(host.ssh_config), SANDBOX_HOST_SSH_CONFIG]
+        args += [
+            "--ro-bind",
+            str(session.session_dir / SSH_CONFIG),
+            str(sandbox_ssh_dir / "config"),
+        ]
+    elif (
+        spec.allow_ssh
+        and host.ssh_config is not None
+        and not is_path_declared(sandbox_ssh_dir / "config", host.declared)
+    ):
+        args += ["--ro-bind", str(host.ssh_config), str(sandbox_ssh_dir / "config")]
+
+    if (
+        (spec.allow_ssh or spec.allowed_ssh_hosts)
+        and host.ssh_known_hosts is not None
+        and not is_path_declared(sandbox_ssh_dir / "known_hosts", host.declared)
+    ):
+        args += [
+            "--ro-bind",
+            str(host.ssh_known_hosts),
+            str(sandbox_ssh_dir / "known_hosts"),
+        ]
+
     if session.proxy is not None:
         bundle = session.session_dir / CA_BUNDLE
         cert = session.session_dir / CA_CERT
@@ -301,6 +342,8 @@ def compute_launch_config(
 ) -> SandboxLaunchConfigLinux:
     git, warnings = get_usable_git_state(host)
     warnings += get_sessions_root_warnings(host, session.session_dir)
+    warnings += list(host.ssh_warnings)
+    warnings += get_ssh_agent_warnings(spec.allow_ssh_agent, host)
     warnings += [
         f"{WARN_PREFIX} {mask.expanded_path} is masked but tracked by git, so "
         f"its contents stay readable through git history."
@@ -312,6 +355,19 @@ def compute_launch_config(
     git_args, masked = get_git_binds(spec, host, git)
 
     proxy_port = session.proxy.port if session.proxy is not None else None
+    ssh_proxy_port = session.proxy.ssh_port if session.proxy is not None else None
+    ssh_config: str | None = None
+    if (
+        ssh_proxy_port is not None
+        and spec.proxy is not None
+        and spec.proxy.ssh_connect_binary is not None
+    ):
+        ssh_config = render_ssh_tunnel_config(
+            spec.proxy.ssh_connect_binary,
+            PASTA_GATEWAY_IP,
+            ssh_proxy_port,
+            SANDBOX_HOST_SSH_CONFIG if host.ssh_config is not None else None,
+        )
     sysctls: dict[str, str] = {}
     if spec.allowed_host_ports is None or spec.allowed_host_ports:
         # DNAT from the sandbox's loopback needs route_localnet, which no nft
@@ -329,7 +385,9 @@ def compute_launch_config(
         seccomp_program = get_unix_deny_filter(host.machine)
         seccomp_filter = session.session_dir / SECCOMP_FILTER
 
-    bwrap_args = _get_bwrap_args(spec, host, session, git, binds, git_args)
+    bwrap_args = _get_bwrap_args(
+        spec, host, session, git, binds, git_args, ssh_config is not None
+    )
 
     argv_before_env = (
         [str(spec.dependencies.pasta)]
@@ -384,6 +442,7 @@ def compute_launch_config(
         cleanup=() if session.nss_db is None else (session.nss_db,),
         cleanup_if_empty=tuple(masked),
         warnings=tuple(warnings) + binds.warnings,
+        ssh_config=ssh_config,
         bwrap_args=tuple(bwrap_args),
         network=NetworkConfig(
             nft=spec.dependencies.nft,
@@ -394,6 +453,7 @@ def compute_launch_config(
                     proxy_port,
                     spec.allowed_host_ports,
                     [forward.port for forward in spec.published_ports],
+                    ssh_proxy_port=ssh_proxy_port,
                 )
             ),
             seccomp_filter=seccomp_filter,

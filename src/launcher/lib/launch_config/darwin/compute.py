@@ -14,6 +14,7 @@ from launcher.lib.constants import (
     PASSWD,
     PROXY_LISTEN_HOST,
     SEATBELT_PROFILE,
+    SSH_CONFIG,
     WARN_PREFIX,
 )
 from launcher.lib.git_state import (
@@ -31,7 +32,10 @@ from launcher.lib.launch_config.shared import (
     SandboxLaunchConfig,
     get_java_proxy_env,
     get_sessions_root_warnings,
+    get_ssh_agent_warnings,
     get_store_symlink_targets,
+    is_path_declared,
+    render_ssh_tunnel_config,
 )
 from launcher.lib.session_state import SessionStateDarwin
 
@@ -62,6 +66,7 @@ def _get_traversal_ancestors(
     session: SessionStateDarwin,
     git: GitState | None,
     store_targets: Sequence[Path],
+    ssh_readable_files: Sequence[Path],
 ) -> list[Path]:
     # From the workspace and from the common git dir, not from repo_root: the
     # repo_root grant is withheld at a work tree root, and it was what
@@ -92,6 +97,11 @@ def _get_traversal_ancestors(
     ancestors.append(session.session_dir)
     ancestors += _get_ancestors(session.session_dir, Path("/"))
 
+    if host.ssh_agent_socket is not None:
+        ancestors += _get_ancestors(host.ssh_agent_socket, Path("/"))
+    for ssh_file in ssh_readable_files:
+        ancestors += _get_ancestors(ssh_file, Path("/"))
+
     seen: set[Path] = set()
     unique: list[Path] = []
     for ancestor in ancestors:
@@ -106,18 +116,62 @@ def _get_git_discovery_dirs(host: HostStateDarwin) -> list[Path]:
 
 
 def _get_home_symlinks(
-    host: HostStateDarwin, sandbox_home: Path
-) -> list[tuple[Path, Path]]:
+    spec: SandboxBuildSpecDarwin,
+    host: HostStateDarwin,
+    session: SessionStateDarwin,
+    has_ssh_tunnel_config: bool,
+) -> tuple[list[tuple[Path, Path]], list[str]]:
     # Only paths under the real home need a link; anything else is reachable
     # at its own absolute path. Overlapping declarations are refused before
     # this runs.
+    sandbox_home = session.sandbox_home
+    real_ssh_dir = host.real_home / ".ssh"
+    real_ssh_config = real_ssh_dir / "config"
+    real_ssh_known_hosts = real_ssh_dir / "known_hosts"
+    ssh_dir_declared = any(
+        isinstance(d, DeclaredDir)
+        and (real_ssh_dir == d.expanded_path or d.expanded_path in real_ssh_dir.parents)
+        for d in host.declared
+    )
+
     planted: list[tuple[Path, Path]] = []
+    warnings: list[str] = []
     for declared in host.declared:
         path = declared.expanded_path
         if not path.is_relative_to(host.real_home):
             continue
+        # When tunneling SSH and ~/.ssh itself is not a declared directory,
+        # sandbox_home/.ssh/config points at the generated tunnel config
+        # (which includes the host config) instead of linking the host file.
+        if has_ssh_tunnel_config and not ssh_dir_declared and path == real_ssh_config:
+            continue
         planted.append((sandbox_home / path.relative_to(host.real_home), path))
-    return planted
+
+    if ssh_dir_declared:
+        if has_ssh_tunnel_config:
+            warnings.append(
+                f"{WARN_PREFIX} {real_ssh_dir} is declared as a directory, so the "
+                f"generated SSH proxy config was not linked at {sandbox_home / '.ssh' / 'config'}."
+            )
+        return planted, warnings
+
+    if has_ssh_tunnel_config:
+        planted.append((sandbox_home / ".ssh" / "config", session.session_dir / SSH_CONFIG))
+    elif (
+        spec.allow_ssh
+        and host.ssh_config is not None
+        and not is_path_declared(real_ssh_config, host.declared)
+    ):
+        planted.append((sandbox_home / ".ssh" / "config", host.ssh_config))
+
+    if (
+        (spec.allow_ssh or spec.allowed_ssh_hosts)
+        and host.ssh_known_hosts is not None
+        and not is_path_declared(real_ssh_known_hosts, host.declared)
+    ):
+        planted.append((sandbox_home / ".ssh" / "known_hosts", host.ssh_known_hosts))
+
+    return planted, warnings
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -250,6 +304,8 @@ def _get_computed_env(
         pairs.insert(1, f"TERM={host.term}")
     if git is not None:
         pairs.append("AGENT_SANDBOX_GIT_ENABLED=1")
+    if host.ssh_agent_socket is not None:
+        pairs.append(f"SSH_AUTH_SOCK={host.ssh_agent_socket}")
     if "chromium" in spec.allow_headless_browsers:
         pairs += [
             f"MAC_CHROMIUM_TMPDIR={session.sandbox_tmpdir}",
@@ -303,12 +359,31 @@ def _get_computed_env(
     return pairs
 
 
+def _get_ssh_readable_files(
+    spec: SandboxBuildSpecDarwin,
+    host: HostStateDarwin,
+    session: SessionStateDarwin,
+    has_ssh_tunnel_config: bool,
+) -> list[Path]:
+    files: list[Path] = []
+    if has_ssh_tunnel_config:
+        files.append(session.session_dir / SSH_CONFIG)
+        if host.ssh_config is not None:
+            files.append(host.ssh_config)
+    elif spec.allow_ssh and host.ssh_config is not None:
+        files.append(host.ssh_config)
+    if (spec.allow_ssh or spec.allowed_ssh_hosts) and host.ssh_known_hosts is not None:
+        files.append(host.ssh_known_hosts)
+    return files
+
+
 def _get_profile_lines(
     spec: SandboxBuildSpecDarwin,
     host: HostStateDarwin,
     session: SessionStateDarwin,
     git: GitState | None,
     store_targets: Sequence[Path],
+    has_ssh_tunnel_config: bool,
 ) -> list[str]:
     repo_root_parent = git.repo_root.parent if git is not None else None
     git_dir = git.common_dir if git is not None else None
@@ -329,7 +404,10 @@ def _get_profile_lines(
         lines += seatbelt.network_open(spec.allowed_host_ports)
     else:
         lines += seatbelt.network_restricted(
-            session.proxy.port, spec.allowed_host_ports, spec.published_ports
+            session.proxy.port,
+            spec.allowed_host_ports,
+            spec.published_ports,
+            ssh_proxy_port=session.proxy.ssh_port,
         )
 
     # After the network rules, so the allows outrank open mode's blanket
@@ -349,6 +427,8 @@ def _get_profile_lines(
 
     if host.nix_daemon_socket is not None:
         lines += seatbelt.nix_support(host.nix_daemon_socket)
+    if host.ssh_agent_socket is not None:
+        lines += seatbelt.ssh_agent(host.ssh_agent_socket)
 
     lines += seatbelt.device_nodes(host.tty)
     lines += seatbelt.SYSTEM_LIBRARIES
@@ -365,11 +445,15 @@ def _get_profile_lines(
     lines += seatbelt.sandbox_home(session.sandbox_home)
     lines += seatbelt.workspace(host.workspace_dir, repo_root, git_dir)
     lines += seatbelt.TIMEZONE
+    ssh_readable_files = _get_ssh_readable_files(
+        spec, host, session, has_ssh_tunnel_config
+    )
     lines += seatbelt.declared_paths(host.declared)
+    lines += seatbelt.ssh_files(ssh_readable_files)
     lines += seatbelt.closure(host.closure_paths)
     lines += seatbelt.symlink_targets(store_targets)
     lines += seatbelt.ancestor_metadata(
-        _get_traversal_ancestors(host, session, git, store_targets)
+        _get_traversal_ancestors(host, session, git, store_targets, ssh_readable_files)
     )
     lines += seatbelt.git_discovery_metadata(_get_git_discovery_dirs(host))
 
@@ -399,6 +483,8 @@ def compute_launch_config(
 ) -> SandboxLaunchConfigDarwin:
     git, warnings = get_usable_git_state(host)
     warnings += get_sessions_root_warnings(host, session.session_dir)
+    warnings += list(host.ssh_warnings)
+    warnings += get_ssh_agent_warnings(spec.allow_ssh_agent, host)
 
     # allowNix exposes the whole store, so nothing a symlink names needs a
     # grant of its own; without it, only the closure is already exposed.
@@ -454,6 +540,24 @@ def compute_launch_config(
             str(session.sandbox_home),
         )
 
+    ssh_config: str | None = None
+    if (
+        session.proxy is not None
+        and session.proxy.ssh_port is not None
+        and spec.proxy is not None
+        and spec.proxy.ssh_connect_binary is not None
+    ):
+        ssh_config = render_ssh_tunnel_config(
+            spec.proxy.ssh_connect_binary,
+            PROXY_LISTEN_HOST,
+            session.proxy.ssh_port,
+            str(host.ssh_config) if host.ssh_config is not None else None,
+        )
+    home_symlinks, symlink_warnings = _get_home_symlinks(
+        spec, host, session, ssh_config is not None
+    )
+    warnings += symlink_warnings
+
     return SandboxLaunchConfigDarwin(
         argv_before_env=tuple(argv_before_env),
         argv_after_env=tuple(argv_after_env),
@@ -463,8 +567,11 @@ def compute_launch_config(
         cleanup=(session.sandbox_home, session.sandbox_tmpdir),
         cleanup_if_empty=(),
         warnings=tuple(warnings),
+        ssh_config=ssh_config,
         seatbelt_profile_lines=tuple(
-            _get_profile_lines(spec, host, session, git, store_targets)
+            _get_profile_lines(
+                spec, host, session, git, store_targets, ssh_config is not None
+            )
         ),
-        home_symlinks=tuple(_get_home_symlinks(host, session.sandbox_home)),
+        home_symlinks=tuple(home_symlinks),
     )

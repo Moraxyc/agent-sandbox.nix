@@ -24,6 +24,7 @@ SYSTEMD_RESOLV_CONF = Path("/run/systemd/resolve/resolv.conf")
 IPV6_SYSCTL_DIR = Path("/proc/sys/net/ipv6")
 RESOLV_CONF = Path("/etc/resolv.conf")
 DEFAULT_NIX_DAEMON_SOCKET = Path("/nix/var/nix/daemon-socket/socket")
+_NIX_STORE = Path("/nix/store")
 # A wedged daemon would otherwise hang the launch with nothing on screen.
 NIX_PROBE_TIMEOUT_SECONDS = 10
 WORKSPACE_INNER_SYMLINK_DEPTH = 1
@@ -87,6 +88,11 @@ class HostState:
     # host could not be asked.
     nix_sandbox_setting: Literal["true", "false", "relaxed"] | None
     nix_user_is_trusted: bool | None
+    ssh_agent_socket: Path | None
+    ssh_agent_raw: str | None
+    ssh_config: Path | None
+    ssh_known_hosts: Path | None
+    ssh_warnings: tuple[str, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -510,6 +516,38 @@ def _resolv_conf_names_loopback() -> bool:
     return _LOOPBACK_NAMESERVER.search(text) is not None
 
 
+def _read_host_ssh_agent() -> tuple[Path | None, str | None]:
+    raw = os.environ.get("SSH_AUTH_SOCK")
+    if not raw:
+        return None, None
+    resolved = Path(os.path.realpath(raw))
+    if _path_is_socket(resolved):
+        return resolved, raw
+    return None, raw
+
+
+def _read_host_ssh_file(candidate: Path) -> tuple[Path | None, str | None]:
+    """Read a safe host ~/.ssh file (config or known_hosts). Regular files and
+    symlinks landing in /nix/store (e.g. Home Manager) are exposed read-only;
+    symlinks landing outside /nix/store are skipped with a warning rather than
+    silently expanding the sandbox."""
+    if not _path_is_file(candidate):
+        return None, None
+    resolved, unfollowed = resolve_path(candidate)
+    if unfollowed is not None:
+        return None, f"{WARN_PREFIX} ignoring {candidate}: {unfollowed}."
+    if resolved.hops:
+        final = resolved.hops[-1]
+        if _NIX_STORE not in final.parents:
+            return (
+                None,
+                f"{WARN_PREFIX} ignoring symlink {candidate} -> '{final}': "
+                f"outside permitted paths. Declare it in roFiles to allow access.",
+            )
+        return final, None
+    return resolved.physical_path, None
+
+
 class _CommonHostState(TypedDict):
     """The fields both platforms share, typed so `**` is checked by mypy."""
 
@@ -530,6 +568,11 @@ class _CommonHostState(TypedDict):
     nix_daemon_socket: Path | None
     nix_sandbox_setting: Literal["true", "false", "relaxed"] | None
     nix_user_is_trusted: bool | None
+    ssh_agent_socket: Path | None
+    ssh_agent_raw: str | None
+    ssh_config: Path | None
+    ssh_known_hosts: Path | None
+    ssh_warnings: tuple[str, ...]
 
 
 def _get_workspace_dir(unexpanded: str, environ: dict[str, str]) -> Path:
@@ -627,6 +670,26 @@ def _common_host_state(
                 nix_sandbox_setting = _read_host_nix_sandbox_setting(nix, path)
                 nix_user_is_trusted = _read_host_nix_user_is_trusted(nix, path)
 
+    real_home = Path(os.path.realpath(home))
+
+    ssh_agent_socket: Path | None = None
+    ssh_agent_raw: str | None = None
+    if spec.allow_ssh_agent:
+        ssh_agent_socket, ssh_agent_raw = _read_host_ssh_agent()
+
+    ssh_config: Path | None = None
+    ssh_known_hosts: Path | None = None
+    ssh_warnings: list[str] = []
+    if spec.allow_ssh or spec.allowed_ssh_hosts:
+        ssh_config, config_warning = _read_host_ssh_file(real_home / ".ssh" / "config")
+        if config_warning is not None:
+            ssh_warnings.append(config_warning)
+        ssh_known_hosts, kh_warning = _read_host_ssh_file(
+            real_home / ".ssh" / "known_hosts"
+        )
+        if kh_warning is not None:
+            ssh_warnings.append(kh_warning)
+
     return _CommonHostState(
         workspace_dir=workspace_dir,
         workspace_dir_exists=_path_exists(workspace_dir),
@@ -641,7 +704,7 @@ def _common_host_state(
         # Resolved in full, unlike declared paths: the home is only compared,
         # never bound, and it has to match what os.getcwd() reports even
         # when $HOME is itself a symlink.
-        real_home=Path(os.path.realpath(home)),
+        real_home=real_home,
         uid=os.getuid(),
         gid=os.getgid(),
         term=os.environ.get("TERM"),
@@ -654,6 +717,11 @@ def _common_host_state(
         nix_daemon_socket=nix_daemon_socket,
         nix_sandbox_setting=nix_sandbox_setting,
         nix_user_is_trusted=nix_user_is_trusted,
+        ssh_agent_socket=ssh_agent_socket,
+        ssh_agent_raw=ssh_agent_raw,
+        ssh_config=ssh_config,
+        ssh_known_hosts=ssh_known_hosts,
+        ssh_warnings=tuple(ssh_warnings),
     )
 
 

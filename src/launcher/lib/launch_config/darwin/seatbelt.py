@@ -405,6 +405,24 @@ def nix_support(daemon_socket: Path) -> list[str]:
     ]
 
 
+def ssh_agent(socket_path: Path) -> list[str]:
+    return [
+        "",
+        ";; SSH agent socket (allowSshAgent)",
+        f'(allow file-read-metadata (literal "{socket_path}"))',
+        "(allow network-outbound",
+        f'  (remote unix-socket (path-literal "{socket_path}")))',
+    ]
+
+
+def ssh_files(files: Sequence[Path]) -> list[str]:
+    if not files:
+        return []
+    return ["", ";; SSH client config and known_hosts"] + [
+        f'(allow file-read* (literal "{path}"))' for path in files
+    ]
+
+
 def unix_sockets(
     writable_dirs: Sequence[Path],
     connect_dirs: Sequence[Path],
@@ -475,22 +493,24 @@ def network_restricted(
     proxy_port: int,
     allowed_host_ports: Sequence[int] | None,
     published_ports: Sequence[PublishedPort],
+    ssh_proxy_port: int | None = None,
 ) -> list[str]:
     # Pinned to the proxy port so other loopback services cannot be reached
     # directly, bypassing the proxy's filtering. UNIX-socket egress is
     # deliberately absent: it would reach any host socket the UID can
     # (terminal IPC, ssh-agent), and the proxy speaks TCP.
-    return (
-        [
-            "",
-            ";; Network — localhost only, pinned to the proxy port",
-            '(allow network-bind (local ip "localhost:*"))',
-            "(allow system-socket)",
-            f'(allow network-outbound (remote ip "localhost:{proxy_port}"))',
-        ]
-        + _host_port_rules(allowed_host_ports)
-        + _published_port_rules(published_ports)
-    )
+    lines = [
+        "",
+        ";; Network — localhost only, pinned to the proxy port",
+        '(allow network-bind (local ip "localhost:*"))',
+        "(allow system-socket)",
+        f'(allow network-outbound (remote ip "localhost:{proxy_port}"))',
+    ]
+    if ssh_proxy_port is not None:
+        lines.append(
+            f'(allow network-outbound (remote ip "localhost:{ssh_proxy_port}"))'
+        )
+    return lines + _host_port_rules(allowed_host_ports) + _published_port_rules(published_ports)
 
 
 def network_open(allowed_host_ports: Sequence[int] | None) -> list[str]:

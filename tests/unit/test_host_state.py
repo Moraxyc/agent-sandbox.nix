@@ -12,6 +12,8 @@ from launcher.lib.host_state import (
     _parse_nix_user_is_trusted,
     _get_workspace_dir,
     _path_is_socket,
+    _read_host_ssh_agent,
+    _read_host_ssh_file,
     get_nix_daemon_socket_path,
 )
 
@@ -175,3 +177,43 @@ def test_optional_declared_paths_keep_literal_relative_paths_for_refusal() -> No
     result = _get_declared_paths(["relative/path"], "ro", "file", (), optional=True)
     assert len(result) == 1
     assert result[0].expanded_path == Path("relative/path")
+
+
+def test_read_host_ssh_agent_handles_unset_invalid_and_valid_socket(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    assert _read_host_ssh_agent() == (None, None)
+
+    regular = tmp_path / "not-a-socket"
+    regular.touch()
+    monkeypatch.setenv("SSH_AUTH_SOCK", str(regular))
+    assert _read_host_ssh_agent() == (None, str(regular))
+
+    real_tmp = Path(os.path.realpath(tmp_path))
+    monkeypatch.chdir(real_tmp)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind("agent.sock")
+        link = real_tmp / "agent-link.sock"
+        link.symlink_to(real_tmp / "agent.sock")
+        monkeypatch.setenv("SSH_AUTH_SOCK", str(link))
+        assert _read_host_ssh_agent() == (real_tmp / "agent.sock", str(link))
+
+
+def test_read_host_ssh_file_accepts_regular_file_and_warns_on_non_store_symlink(
+    tmp_path: Path,
+) -> None:
+    real = Path(os.path.realpath(tmp_path))
+    assert _read_host_ssh_file(real / "missing") == (None, None)
+
+    regular = real / "config"
+    regular.write_text("Host *\n")
+    assert _read_host_ssh_file(regular) == (regular, None)
+
+    outside = real / "outside-config"
+    outside.write_text("Host *\n")
+    link = real / "linked-config"
+    link.symlink_to(outside)
+    path, warning = _read_host_ssh_file(link)
+    assert path is None
+    assert warning is not None and "outside permitted paths" in warning
