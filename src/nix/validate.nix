@@ -75,6 +75,7 @@ let
   validateAllowUnixSockets =
     {
       allowNix,
+      allowSshAgent,
       allowUnixSockets,
       allowHeadlessBrowsers,
     }:
@@ -82,6 +83,8 @@ let
       builtins.throw "${errorPrefix} allowUnixSockets must be a boolean"
     else if allowNix && !allowUnixSockets then
       builtins.throw "${errorPrefix} allowNix = true requires allowUnixSockets = true: the nix daemon is reached over an AF_UNIX socket, which the sandbox denies by default."
+    else if allowSshAgent && !allowUnixSockets then
+      builtins.throw "${errorPrefix} allowSshAgent = true requires allowUnixSockets = true: ssh-agent is reached over an AF_UNIX socket, which the sandbox denies by default."
     else if pkgs.stdenv.hostPlatform.isLinux && allowHeadlessBrowsers != [ ] && !allowUnixSockets then
       builtins.throw "${errorPrefix} allowHeadlessBrowsers requires allowUnixSockets = true on Linux: browsers lock their profile with a UNIX-domain socket. For a config shared with macOS, set allowUnixSockets = !pkgs.stdenv.hostPlatform.isDarwin."
     else
@@ -111,6 +114,86 @@ let
       builtins.throw "${errorPrefix} allowGpu must be a boolean"
     else
       allowGpu;
+
+  validateAllowSsh =
+    allowSsh:
+    if !(builtins.isBool allowSsh) then
+      builtins.throw "${errorPrefix} allowSsh must be a boolean"
+    else
+      allowSsh;
+
+  validateAllowSshAgent =
+    { allowSshAgent, env }:
+    if !(builtins.isBool allowSshAgent) then
+      builtins.throw "${errorPrefix} allowSshAgent must be a boolean"
+    else if allowSshAgent && builtins.hasAttr "SSH_AUTH_SOCK" env then
+      builtins.throw "${errorPrefix} allowSshAgent = true must not be combined with env.SSH_AUTH_SOCK: the launcher sets SSH_AUTH_SOCK for the forwarded agent socket"
+    else
+      allowSshAgent;
+
+  validateAllowedSshHosts =
+    { allowedSshHosts, allowedDomains }:
+    let
+      parsePort =
+        portStr:
+        if builtins.match "[1-9][0-9]{0,4}" portStr == null then
+          null
+        else
+          let
+            port = pkgs.lib.toInt portStr;
+          in
+          if validPort port then port else null;
+      normalize =
+        entry:
+        if !(builtins.isString entry) then
+          null
+        else
+          let
+            v6WithPort = builtins.match "\\[([0-9A-Fa-f:]+)]:([0-9]+)" entry;
+            v6Bare = builtins.match "\\[([0-9A-Fa-f:]+)]" entry;
+            hostWithPort = builtins.match "([A-Za-z0-9._-]+):([0-9]+)" entry;
+            hostBare = builtins.match "([A-Za-z0-9._-]+)" entry;
+          in
+          if v6WithPort != null then
+            let
+              host = pkgs.lib.toLower (builtins.elemAt v6WithPort 0);
+              port = parsePort (builtins.elemAt v6WithPort 1);
+            in
+            if port != null && pkgs.lib.hasInfix ":" host then { inherit host port; } else null
+          else if v6Bare != null then
+            let
+              host = pkgs.lib.toLower (builtins.elemAt v6Bare 0);
+            in
+            if pkgs.lib.hasInfix ":" host then { inherit host; port = 22; } else null
+          else if hostWithPort != null then
+            let
+              host = pkgs.lib.toLower (builtins.elemAt hostWithPort 0);
+              port = parsePort (builtins.elemAt hostWithPort 1);
+            in
+            if port != null && host != "." && !(pkgs.lib.hasInfix ".." host) then
+              { inherit host port; }
+            else
+              null
+          else if hostBare != null then
+            let
+              host = pkgs.lib.toLower (builtins.elemAt hostBare 0);
+            in
+            if host != "." && !(pkgs.lib.hasInfix ".." host) then { inherit host; port = 22; } else null
+          else
+            null;
+      parsed = map (entry: { raw = entry; normalized = normalize entry; }) allowedSshHosts;
+      invalid = map (item: item.raw) (builtins.filter (item: item.normalized == null) parsed);
+    in
+    if !(builtins.isList allowedSshHosts) then
+      builtins.throw "${errorPrefix} allowedSshHosts must be a list of \"host\" or \"host:port\" strings"
+    else if allowedSshHosts == [ ] then
+      [ ]
+    else if allowedDomains == null then
+      builtins.throw "${errorPrefix} allowedSshHosts requires allowedDomains: SSH host filtering uses the proxy, which runs only when allowedDomains is set. In open network mode, set allowSsh = true instead."
+    else if invalid != [ ] then
+      builtins.throw "${errorPrefix} allowedSshHosts entries must be ASCII \"host\" or \"host:port\" (or \"[ipv6]:port\") with port 1-65535. Invalid: ${builtins.toJSON invalid}"
+    else
+      pkgs.lib.unique (map (item: item.normalized) parsed);
 
   validateScanInnerSymlinks =
     scanInnerSymlinks:
@@ -346,6 +429,9 @@ in
   validateAllowUnixSockets = validateAllowUnixSockets;
   validateAllowHeadlessBrowsers = validateAllowHeadlessBrowsers;
   validateAllowGpu = validateAllowGpu;
+  validateAllowSsh = validateAllowSsh;
+  validateAllowSshAgent = validateAllowSshAgent;
+  validateAllowedSshHosts = validateAllowedSshHosts;
   validateScanInnerSymlinks = validateScanInnerSymlinks;
   validateOptionalBindList = validateOptionalBindList;
   validateJavaProxyIntegration = validateJavaProxyIntegration;

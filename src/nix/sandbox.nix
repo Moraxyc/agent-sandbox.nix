@@ -26,12 +26,13 @@ let
       '';
 
   mkImplicitPackages =
-    allowNix:
+    { allowNix, includeSsh }:
     [
       pkgs.cacert
       bashWrapper
     ]
-    ++ (if allowNix then [ pkgs.nix ] else [ ]);
+    ++ (if allowNix then [ pkgs.nix ] else [ ])
+    ++ (if includeSsh then [ pkgs.openssh ] else [ ]);
 
   devOutputs = packages: pkgs.lib.unique (map pkgs.lib.getDev packages);
 
@@ -96,6 +97,9 @@ let
       allowUnixSockets,
       allowHeadlessBrowsers,
       allowGpu,
+      allowSsh,
+      allowSshAgent,
+      allowedSshHosts,
       scanInnerSymlinks,
       optionalRwDirs,
       optionalRwFiles,
@@ -112,7 +116,10 @@ let
           builtins.seq allowUnixSockets (
             builtins.seq allowHeadlessBrowsers (
               builtins.seq allowGpu (
-                builtins.seq scanInnerSymlinks (
+                builtins.seq allowSsh (
+                  builtins.seq allowSshAgent (
+                    builtins.seq allowedSshHosts (
+                      builtins.seq scanInnerSymlinks (
                   builtins.seq optionalRwDirs (
                     builtins.seq optionalRwFiles (
                       builtins.seq optionalRoDirs (
@@ -136,6 +143,9 @@ let
                       )
                     )
                   )
+                      )
+                    )
+                  )
                 )
               )
             )
@@ -153,6 +163,9 @@ in
   allowUnixSockets ? false,
   allowHeadlessBrowsers ? [ ],
   allowGpu ? false,
+  allowSsh ? false,
+  allowSshAgent ? false,
+  allowedSshHosts ? [ ],
   scanInnerSymlinks ? true,
   javaProxyIntegration ? false,
   rwDirs ? [ ],
@@ -184,23 +197,6 @@ in
 let
   platform = if pkgs.stdenv.hostPlatform.isDarwin then "darwin" else "linux";
 
-  implicitPackages = mkImplicitPackages allowNix;
-
-  pathStr = pkgs.lib.makeBinPath (allowedPackages ++ implicitPackages);
-
-  pkgConfigPathStr = mkPkgConfigPathStr (allowedPackages ++ implicitPackages);
-
-  closurePathsFile = pkgs.writeClosure (
-    allowedPackages
-    ++ implicitPackages
-    ++ devOutputs (allowedPackages ++ implicitPackages)
-    ++ [ pkg ]
-    # coreutils supplies the /usr/bin/env symlink target, and is deliberately
-    # not in implicitPackages so it does not leak into PATH.
-    ++ (if platform == "linux" then [ pkgs.coreutils ] else [ ])
-    ++ [ scripts.preEntryScript ]
-  );
-
   validatedAllowedHostPorts = validate.validateAllowedHostPorts allowedHostPorts;
 
   validatedPublishedPorts = validate.validatePublishedPorts publishedPorts;
@@ -208,6 +204,18 @@ let
   validatedAllowHeadlessBrowsers = validate.validateAllowHeadlessBrowsers allowHeadlessBrowsers;
 
   validatedAllowGpu = validate.validateAllowGpu allowGpu;
+
+  validatedAllowSsh = validate.validateAllowSsh allowSsh;
+
+  validatedAllowSshAgent = validate.validateAllowSshAgent {
+    allowSshAgent = allowSshAgent;
+    env = env;
+  };
+
+  validatedAllowedSshHosts = validate.validateAllowedSshHosts {
+    allowedSshHosts = allowedSshHosts;
+    allowedDomains = allowedDomains;
+  };
 
   validatedScanInnerSymlinks = validate.validateScanInnerSymlinks scanInnerSymlinks;
 
@@ -223,9 +231,30 @@ let
 
   validatedAllowUnixSockets = validate.validateAllowUnixSockets {
     allowNix = allowNix;
+    allowSshAgent = validatedAllowSshAgent;
     allowUnixSockets = allowUnixSockets;
     allowHeadlessBrowsers = validatedAllowHeadlessBrowsers;
   };
+
+  implicitPackages = mkImplicitPackages {
+    allowNix = allowNix;
+    includeSsh = validatedAllowSsh || validatedAllowSshAgent || validatedAllowedSshHosts != [ ];
+  };
+
+  pathStr = pkgs.lib.makeBinPath (allowedPackages ++ implicitPackages);
+
+  pkgConfigPathStr = mkPkgConfigPathStr (allowedPackages ++ implicitPackages);
+
+  closurePathsFile = pkgs.writeClosure (
+    allowedPackages
+    ++ implicitPackages
+    ++ devOutputs (allowedPackages ++ implicitPackages)
+    ++ [ pkg ]
+    # coreutils supplies the /usr/bin/env symlink target, and is deliberately
+    # not in implicitPackages so it does not leak into PATH.
+    ++ (if platform == "linux" then [ pkgs.coreutils ] else [ ])
+    ++ [ scripts.preEntryScript ]
+  );
 
   validatedWorkspaceDir = validate.validateWorkspaceDir workspaceDir;
 
@@ -265,6 +294,9 @@ let
     allowUnixSockets = validatedAllowUnixSockets;
     allowHeadlessBrowsers = validatedAllowHeadlessBrowsers;
     allowGpu = validatedAllowGpu;
+    allowSsh = validatedAllowSsh;
+    allowSshAgent = validatedAllowSshAgent;
+    allowedSshHosts = validatedAllowedSshHosts;
     scanInnerSymlinks = validatedScanInnerSymlinks;
     javaProxyIntegration = validatedJavaProxyIntegration;
     closurePathsFile = closurePathsFile;
@@ -303,6 +335,9 @@ mkWrapper {
   allowUnixSockets = validatedAllowUnixSockets;
   allowHeadlessBrowsers = validatedAllowHeadlessBrowsers;
   allowGpu = validatedAllowGpu;
+  allowSsh = validatedAllowSsh;
+  allowSshAgent = validatedAllowSshAgent;
+  allowedSshHosts = validatedAllowedSshHosts;
   scanInnerSymlinks = validatedScanInnerSymlinks;
   optionalRwDirs = validatedOptionalRwDirs;
   optionalRwFiles = validatedOptionalRwFiles;

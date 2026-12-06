@@ -78,6 +78,16 @@ def write_launch_request(
     else:
         published_ports = _NONE
 
+    if spec.allowed_ssh_hosts:
+        ssh_hosts = ", ".join(
+            f"[{entry.host}]:{entry.port}"
+            if ":" in entry.host
+            else f"{entry.host}:{entry.port}"
+            for entry in spec.allowed_ssh_hosts
+        )
+    else:
+        ssh_hosts = _NONE
+
     if spec.proxy is None:
         network = "unrestricted"
     else:
@@ -105,6 +115,9 @@ def write_launch_request(
             _field("network", network),
             _field("allowNix", str(spec.allow_nix).lower()),
             _field("allowGpu", str(spec.allow_gpu).lower()),
+            _field("allowSsh", str(spec.allow_ssh).lower()),
+            _field("allowSshAgent", str(spec.allow_ssh_agent).lower()),
+            _field("allowedSshHosts", ssh_hosts),
             _field("scanInnerSymlinks", str(spec.scan_inner_symlinks).lower()),
             _field("allowUnixSockets", str(spec.allow_unix_sockets).lower()),
             _list_field("allowHeadlessBrowsers", spec.allow_headless_browsers),
