@@ -3,6 +3,7 @@
 become bubblewrap and seatbelt rules and the kernel resolves symlinks before
 either is matched, so an unresolved name would match nothing."""
 
+import ipaddress
 import json
 import os
 import re
@@ -98,6 +99,7 @@ class HostState:
 @dataclass(frozen=True, kw_only=True)
 class HostStateLinux(HostState):
     resolv_conf_names_loopback: bool
+    resolv_conf_lines: tuple[str, ...]
     systemd_resolv_conf: Path | None
     machine: str
     ipv6_available: bool
@@ -504,16 +506,53 @@ def _read_host_nix_user_is_trusted(nix: Path, socket: Path) -> bool | None:
     return _parse_nix_user_is_trusted(output)
 
 
-def _resolv_conf_names_loopback() -> bool:
-    # systemd-resolved points /etc/resolv.conf at a stub listener on the
-    # host's own loopback, which inside pasta's namespace is a different
-    # loopback with nothing on it.
-    _LOOPBACK_NAMESERVER = re.compile(r"^nameserver[ \t]+(?:127\.|::1)", re.MULTILINE)
+def is_loopback_ip(address: str) -> bool:
+    host = address.split("%", 1)[0]
     try:
-        text = RESOLV_CONF.read_text(encoding="utf-8")
-    except OSError:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
         return False
-    return _LOOPBACK_NAMESERVER.search(text) is not None
+
+
+def parse_resolv_conf_nameserver(line: str) -> str | None:
+    stripped = line.strip()
+    if not stripped or stripped[0] in ("#", ";"):
+        return None
+    tokens = stripped.split()
+    if len(tokens) >= 2 and tokens[0] == "nameserver":
+        return tokens[1]
+    return None
+
+
+def _read_resolv_conf_lines(path: Path) -> tuple[str, ...]:
+    try:
+        return tuple(path.read_text(encoding="utf-8").splitlines())
+    except OSError:
+        return ()
+
+
+def _resolv_conf_has_loopback_nameserver(lines: Sequence[str]) -> bool:
+    return any(
+        ns is not None and is_loopback_ip(ns)
+        for ns in (parse_resolv_conf_nameserver(line) for line in lines)
+    )
+
+
+def _resolv_conf_has_non_loopback_nameserver(lines: Sequence[str]) -> bool:
+    return any(
+        ns is not None and not is_loopback_ip(ns)
+        for ns in (parse_resolv_conf_nameserver(line) for line in lines)
+    )
+
+
+def _read_usable_systemd_resolv_conf(path: Path = SYSTEMD_RESOLV_CONF) -> Path | None:
+    # systemd-resolved omits loopback upstreams from /run/systemd/resolve/resolv.conf,
+    # leaving a file with no nameserver lines at all when every upstream is local.
+    if not _path_is_file(path):
+        return None
+    if not _resolv_conf_has_non_loopback_nameserver(_read_resolv_conf_lines(path)):
+        return None
+    return path
 
 
 def _read_host_ssh_agent() -> tuple[Path | None, str | None]:
@@ -810,15 +849,15 @@ def _get_gpu_paths(allow_gpu: bool) -> tuple[tuple[Path, ...], tuple[Path, ...]]
 
 
 def read_host_state_linux(spec: SandboxBuildSpecLinux) -> HostStateLinux:
-    if _path_is_file(SYSTEMD_RESOLV_CONF):
-        systemd_resolv_conf = SYSTEMD_RESOLV_CONF
-    else:
-        systemd_resolv_conf = None
+    resolv_conf_lines = _read_resolv_conf_lines(RESOLV_CONF)
     gpu_dev_paths, gpu_ro_paths = _get_gpu_paths(spec.allow_gpu)
     return HostStateLinux(
         **_common_host_state(spec),
-        resolv_conf_names_loopback=_resolv_conf_names_loopback(),
-        systemd_resolv_conf=systemd_resolv_conf,
+        resolv_conf_names_loopback=_resolv_conf_has_loopback_nameserver(
+            resolv_conf_lines
+        ),
+        resolv_conf_lines=resolv_conf_lines,
+        systemd_resolv_conf=_read_usable_systemd_resolv_conf(),
         machine=os.uname().machine,
         ipv6_available=_path_exists(IPV6_SYSCTL_DIR),
         no_new_privs=_read_no_new_privs(),
