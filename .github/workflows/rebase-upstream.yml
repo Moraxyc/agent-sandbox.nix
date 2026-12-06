@@ -1,0 +1,215 @@
+name: Rebase on upstream main
+
+on:
+  schedule:
+    - cron: "23 2,14 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: rebase-upstream-main
+  cancel-in-progress: false
+
+jobs:
+  rebase:
+    if: github.repository == 'Moraxyc/agent-sandbox.nix' && github.ref == 'refs/heads/patched'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check whether rebase is needed
+        id: upstream-check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+          if ! head="$(
+            timeout 10s gh api \
+              "/repos/${GITHUB_REPOSITORY}/commits?sha=patched&per_page=1" \
+              --jq '.[0] | select(.commit.message | split("\n")[0] == "personal: configure fork workflows") | .sha'
+          )"; then
+            echo "::warning::Could not check patched HEAD; falling back to the full rebase"
+            exit 0
+          fi
+
+          if [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "patched HEAD is not the expected configuration commit; running the full rebase"
+            exit 0
+          fi
+
+          if ! up_to_date="$(
+            timeout 10s gh api \
+              "/repos/archie-judd/agent-sandbox.nix/compare/main...${GITHUB_REPOSITORY_OWNER}:${head}?per_page=1" \
+              --jq '.behind_by == 0'
+          )"; then
+            echo "::warning::Could not compare with upstream main; falling back to the full rebase"
+            exit 0
+          fi
+
+          if [[ "$up_to_date" == true ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "patched already tracks current upstream/main; skipping rebase"
+          fi
+
+      - name: Create Rebase Bot token
+        if: steps.upstream-check.outputs.skip != 'true'
+        id: rebase-bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.REBASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.REBASE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+          permission-issues: write
+
+      - name: Checkout patched
+        if: steps.upstream-check.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: patched
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure Git identity
+        if: steps.upstream-check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ steps.rebase-bot.outputs.token }}
+          APP_SLUG: ${{ steps.rebase-bot.outputs.app-slug }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          bot_id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+
+      - name: Rebase and push
+        if: steps.upstream-check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ steps.rebase-bot.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          expected="$(git rev-parse HEAD)"
+          git remote add upstream https://github.com/archie-judd/agent-sandbox.nix.git
+          git fetch --quiet upstream main
+          upstream="$(git rev-parse refs/remotes/upstream/main)"
+
+          push_url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --quiet "$push_url" "refs/remotes/upstream/main:refs/heads/main"
+
+          personal="$(
+            git log \
+              --first-parent \
+              --format='%H' \
+              --grep='^personal: configure fork workflows$' \
+              -1 \
+              "$expected"
+          )"
+          if [[ -z "$personal" ]]; then
+            echo "::error::fork configuration commit was not found"
+            exit 1
+          fi
+
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          git show "$expected:.github/workflows/rebase-upstream.yml" > "$tmp/rebase-upstream.yml"
+
+          personal_parent="$(git rev-parse "${personal}^")"
+          if [[ "$personal" == "$expected" ]]; then
+            local_tip="$personal_parent"
+          else
+            git checkout --quiet -B local-without-config "$personal_parent"
+            for commit in $(git rev-list --reverse "$personal..$expected"); do
+              if ! git cherry-pick "$commit"; then
+                echo "::error::conflict while replaying commit ${commit} after configuration"
+                exit 1
+              fi
+            done
+            local_tip="$(git rev-parse HEAD)"
+          fi
+
+          base="$(git merge-base "$local_tip" "$upstream")"
+          if [[ "$personal" == "$expected" && "$base" == "$upstream" ]]; then
+            echo "patched already tracks current upstream/main"
+            exit 0
+          fi
+
+          git checkout --quiet -B rebased "$upstream"
+          if [[ "$local_tip" != "$base" ]]; then
+            mapfile -t local_commits < <(git rev-list --reverse --topo-order --cherry-pick --right-only "$upstream...$local_tip")
+            echo "Replaying ${#local_commits[@]} local commit(s) onto upstream/main"
+            for commit in "${local_commits[@]}"; do
+              echo "Replaying ${commit}"
+              if ! git cherry-pick "$commit"; then
+                echo "::error::commit ${commit} conflicts with current upstream/main"
+                exit 1
+              fi
+            done
+          fi
+
+          mkdir -p .github/workflows
+          cp "$tmp/rebase-upstream.yml" .github/workflows/rebase-upstream.yml
+          git rm -f --ignore-unmatch .github/workflows/release-please.yml
+          git add .github/workflows/rebase-upstream.yml
+          git commit --quiet --allow-empty -m "personal: configure fork workflows"
+
+          current="$(git ls-remote origin refs/heads/patched | awk '{print $1}')"
+          if [[ "$current" != "$expected" ]]; then
+            echo "::error::patched changed while this workflow was running"
+            exit 1
+          fi
+
+          git push \
+            --quiet \
+            --force-with-lease="refs/heads/patched:${expected}" \
+            "$push_url" \
+            HEAD:refs/heads/patched
+          echo "patched updated; local commits preserved"
+
+      - name: Open or update failure issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ steps.rebase-bot.outputs.token || github.token }}
+          ISSUE_TITLE: Scheduled rebase from upstream/main failed
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          body="$(
+            printf '%s\n' \
+              '@Moraxyc The scheduled rebase of `patched` onto `archie-judd/agent-sandbox.nix:main` failed.' \
+              '' \
+              "Inspect the run: ${RUN_URL}"
+          )"
+
+          issue_number="$(
+            gh issue list \
+              --repo "$GITHUB_REPOSITORY" \
+              --state open \
+              --search "$ISSUE_TITLE in:title" \
+              --limit 100 \
+              --json number,title \
+              --jq '[.[] | select(.title == env.ISSUE_TITLE)][0].number // empty'
+          )"
+
+          if [[ -n "$issue_number" ]]; then
+            gh issue comment \
+              "$issue_number" \
+              --repo "$GITHUB_REPOSITORY" \
+              --body "$body"
+          else
+            gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$ISSUE_TITLE" \
+              --body "$body"
+          fi
