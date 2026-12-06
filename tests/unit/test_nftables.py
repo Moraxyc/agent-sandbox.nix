@@ -47,6 +47,13 @@ def test_restricted_mode_drops_by_default_and_admits_the_proxy() -> None:
     assert f"add rule ip sandbox_filter output ip daddr {GATEWAY_IP} tcp dport {PROXY_PORT} accept" in rules
 
 
+def test_restricted_mode_admits_the_ssh_proxy_port_when_configured() -> None:
+    rules = get_nft_rules(GATEWAY_IP, PROXY_PORT, [], ssh_proxy_port=23456)
+
+    assert f"add rule ip sandbox_filter output ip daddr {GATEWAY_IP} tcp dport {PROXY_PORT} accept" in rules
+    assert f"add rule ip sandbox_filter output ip daddr {GATEWAY_IP} tcp dport 23456 accept" in rules
+
+
 def test_an_allowed_host_port_is_dnatted_to_the_gateway() -> None:
     rules = get_nft_rules(GATEWAY_IP, None, [5432])
 

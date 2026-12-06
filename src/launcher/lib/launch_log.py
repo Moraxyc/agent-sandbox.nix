@@ -194,10 +194,21 @@ def write_launch_outcome(
 
     if session.proxy is None:
         lines.append(_field("proxy", _NONE))
+    elif session.proxy.ssh_port is not None:
+        lines.append(
+            _field(
+                "proxy",
+                f"port {session.proxy.port}, ssh port {session.proxy.ssh_port} "
+                f"(pid {session.proxy.pid})",
+            )
+        )
     else:
         lines.append(
             _field("proxy", f"port {session.proxy.port} (pid {session.proxy.pid})")
         )
+
+    if host.ssh_agent_socket is not None:
+        lines.append(_field("ssh agent socket", str(host.ssh_agent_socket)))
 
     if isinstance(session, SessionStateDarwin):
         lines.append(_field("sandbox home", str(session.sandbox_home)))

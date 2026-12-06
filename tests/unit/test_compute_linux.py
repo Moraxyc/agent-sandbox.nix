@@ -2,7 +2,9 @@ from pathlib import Path
 from typing import Sequence
 
 from harness.builders import make_host_linux, make_session, make_spec_linux
-from launcher.lib.build_spec import PublishedPort
+import dataclasses
+
+from launcher.lib.build_spec import AllowedSshHost, ProxySpec, PublishedPort
 from launcher.lib.git_state import GitState
 from launcher.lib.launch_config.linux.compute import compute_launch_config
 
@@ -212,3 +214,66 @@ def test_gpu_binds_are_injected_after_dev_when_enabled() -> None:
     )
     assert "--dev-bind" not in disabled
     assert str(driver) not in disabled
+
+
+def test_ssh_agent_binds_single_socket_and_sets_env() -> None:
+    sock = Path("/run/user/1000/ssh-agent.sock")
+    spec = make_spec_linux(allow_ssh_agent=True)
+    host = make_host_linux(ssh_agent_socket=sock, ssh_agent_raw=str(sock))
+
+    config = compute_launch_config(spec, host, make_session())
+
+    assert _contains_run(
+        config.bwrap_args, ["--ro-bind", str(sock), "/tmp/sandbox-ssh-agent.sock"]
+    )
+    assert str(sock.parent) not in config.bwrap_args
+    assert _env(config.argv_before_env)["SSH_AUTH_SOCK"] == "/tmp/sandbox-ssh-agent.sock"
+    assert config.warnings == ()
+
+
+def test_missing_ssh_agent_warns_and_skips_forwarding() -> None:
+    spec = make_spec_linux(allow_ssh_agent=True)
+    host = make_host_linux(ssh_agent_socket=None, ssh_agent_raw=None)
+
+    config = compute_launch_config(spec, host, make_session())
+
+    assert "SSH_AUTH_SOCK" not in _env(config.argv_before_env)
+    assert any("SSH_AUTH_SOCK is not set" in w for w in config.warnings)
+
+
+def test_ssh_tunnel_generates_proxy_command_config_and_opens_nft_port() -> None:
+    host_cfg = Path("/home/someone/.ssh/config")
+    known_hosts = Path("/home/someone/.ssh/known_hosts")
+    proxy_spec = ProxySpec(
+        binary=Path("/nix/store/proxy/bin/sandbox-proxy"),
+        allowlist_file=Path("/nix/store/allowlist.json"),
+        ssh_allowlist_file=Path("/nix/store/ssh-allowlist.json"),
+        ssh_connect_binary=Path("/nix/store/proxy/bin/sandbox-ssh-connect"),
+        redirects={},
+    )
+    spec = dataclasses.replace(
+        make_spec_linux(allowed_ssh_hosts=(AllowedSshHost(host="github.com", port=22),)),
+        proxy=proxy_spec,
+    )
+    host = make_host_linux(ssh_config=host_cfg, ssh_known_hosts=known_hosts)
+    session = make_session(proxy_port=12345, ssh_proxy_port=23456)
+
+    config = compute_launch_config(spec, host, session)
+
+    assert config.ssh_config is not None
+    assert 'Include "/tmp/sandbox-host-ssh-config"' in config.ssh_config
+    assert "ProxyCommand /nix/store/proxy/bin/sandbox-ssh-connect 10.0.2.2:23456 %h %p" in config.ssh_config
+    assert _contains_run(
+        config.bwrap_args, ["--ro-bind", str(host_cfg), "/tmp/sandbox-host-ssh-config"]
+    )
+    assert _contains_run(
+        config.bwrap_args,
+        ["--ro-bind", str(session.session_dir / "ssh-config"), "/home/someone/.ssh/config"],
+    )
+    assert _contains_run(
+        config.bwrap_args, ["--ro-bind", str(known_hosts), "/home/someone/.ssh/known_hosts"]
+    )
+    assert (
+        "add rule ip sandbox_filter output ip daddr 10.0.2.2 tcp dport 23456 accept"
+        in config.network.rules
+    )

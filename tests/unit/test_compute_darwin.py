@@ -1,9 +1,11 @@
+import dataclasses
 from pathlib import Path
 from typing import Literal
 
 import pytest
 from harness.builders import make_host_darwin, make_session_darwin, make_spec_darwin
 
+from launcher.lib.build_spec import AllowedSshHost, ProxySpec
 from launcher.lib.git_state import GitState
 from launcher.lib.host_state import DeclaredDir
 from launcher.lib.launch_config.darwin.compute import compute_launch_config
@@ -249,3 +251,47 @@ def test_git_enabled_is_set_only_when_git_is_usable() -> None:
 
     assert "AGENT_SANDBOX_GIT_ENABLED=1" in with_git
     assert not any(arg.startswith("AGENT_SANDBOX_GIT_ENABLED=") for arg in without_git)
+
+
+def test_ssh_agent_and_tunnel_config_on_darwin() -> None:
+    sock = Path("/private/tmp/com.apple.launchd.abc/Listeners")
+    host_cfg = Path("/home/someone/.ssh/config")
+    known_hosts = Path("/home/someone/.ssh/known_hosts")
+    proxy_spec = ProxySpec(
+        binary=Path("/nix/store/proxy/bin/sandbox-proxy"),
+        allowlist_file=Path("/nix/store/allowlist.json"),
+        ssh_allowlist_file=Path("/nix/store/ssh-allowlist.json"),
+        ssh_connect_binary=Path("/nix/store/proxy/bin/sandbox-ssh-connect"),
+        redirects={},
+    )
+    spec = dataclasses.replace(
+        make_spec_darwin(
+            allow_ssh_agent=True,
+            allow_unix_sockets=True,
+            allowed_ssh_hosts=(AllowedSshHost(host="github.com", port=22),),
+        ),
+        proxy=proxy_spec,
+    )
+    host = make_host_darwin(
+        ssh_agent_socket=sock,
+        ssh_agent_raw=str(sock),
+        ssh_config=host_cfg,
+        ssh_known_hosts=known_hosts,
+    )
+    session = make_session_darwin(proxy_port=12345, ssh_proxy_port=23456)
+
+    config = compute_launch_config(spec, host, session)
+
+    assert f"SSH_AUTH_SOCK={sock}" in config.argv_before_env
+    assert config.ssh_config is not None
+    assert f'Include "{host_cfg}"' in config.ssh_config
+    assert "ProxyCommand /nix/store/proxy/bin/sandbox-ssh-connect 127.0.0.1:23456 %h %p" in config.ssh_config
+    lines = list(config.seatbelt_profile_lines)
+    assert '(allow network-outbound (remote ip "localhost:23456"))' in lines
+    assert f'  (remote unix-socket (path-literal "{sock}")))' in lines
+    assert f'(allow file-read-metadata (literal "{sock.parent}"))' in lines
+    assert f'(allow file-read* (literal "{session.session_dir / "ssh-config"}"))' in lines
+    assert f'(allow file-read* (literal "{host_cfg}"))' in lines
+    assert f'(allow file-read* (literal "{known_hosts}"))' in lines
+    assert (session.sandbox_home / ".ssh" / "config", session.session_dir / "ssh-config") in config.home_symlinks
+    assert (session.sandbox_home / ".ssh" / "known_hosts", known_hosts) in config.home_symlinks

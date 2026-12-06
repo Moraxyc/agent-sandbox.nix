@@ -18,10 +18,13 @@ CA_CERT = "ca-cert.pem"
 NSS_DB = "nssdb"
 FIREFOX_POLICIES = "firefox-policies.json"
 JAVA_TRUSTSTORE = "java-truststore.p12"
+SSH_CONFIG = "ssh-config"
 # Fixed rather than the session directory's own, so nothing inside the sandbox
 # learns where that is.
 SANDBOX_CA_CERT = "/tmp/sandbox-ca-cert.pem"
 SANDBOX_JAVA_TRUSTSTORE = "/tmp/sandbox-java-truststore.p12"
+SANDBOX_SSH_AGENT_SOCK = "/tmp/sandbox-ssh-agent.sock"
+SANDBOX_HOST_SSH_CONFIG = "/tmp/sandbox-host-ssh-config"
 PROXY_PID = "proxy.pid"
 PROXY_LOG = "proxy.log"
 LAUNCH_LOG = "launch.log"
