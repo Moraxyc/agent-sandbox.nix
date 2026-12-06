@@ -35,6 +35,7 @@ Everything else is denied. Only changes to the project directory and declared rw
     * [Host ports](#host-ports)
     * [Published ports](#published-ports)
 * [UNIX-domain sockets](#unix-domain-sockets)
+* [SSH and ssh-agent](#ssh-and-ssh-agent)
 * [Authentication](#authentication)
     * [Declaring credentials](#declaring-credentials)
     * [Injected credentials (recommended)](#injected-credentials-recommended)
@@ -186,6 +187,9 @@ opencode-sandboxed --server http://127.0.0.1:49376
 | `allowNix` | no | If `true`, the sandbox exposes the host's `nix-daemon` socket and the full Nix store. The agent can then run `nix build`, `nix run`, `nix develop`, and similar commands. The sandbox adds `pkgs.nix` to PATH. Requires `allowUnixSockets = true` and a running `nix-daemon`. The launch is refused if you are one of the daemon's `trusted-users`, and asks for confirmation if the daemon does not sandbox its builds. Defaults to `false`. See [Using Nix inside the sandbox](#using-nix-inside-the-sandbox). |
 | `allowHeadlessBrowsers` | no | Headless browser engines for the sandbox to accommodate: `"chromium"` (Google Chrome and Chromium) and `"firefox"`. Defaults to `[ ]`. On Linux, requires `allowUnixSockets = true`. See [Using headless browsers inside the sandbox](#using-headless-browsers-inside-the-sandbox). |
 | `allowGpu` | no | If `true` on Linux, binds GPU device nodes (`/dev/dri`, `/dev/kfd`, `/dev/nvidia*`), `/run/opengl-driver*`, `/sys/dev/char`, and `/sys/devices/pci*` into the sandbox. Defaults to `false`. |
+| `allowSsh` | no | If `true`, adds `pkgs.openssh` to PATH and exposes existing `~/.ssh/config` and `~/.ssh/known_hosts` read-only (private keys stay hidden). Defaults to `false`. See [SSH and ssh-agent](#ssh-and-ssh-agent). |
+| `allowSshAgent` | no | If `true`, adds `pkgs.openssh` to PATH and forwards only the host `SSH_AUTH_SOCK` UNIX socket into the sandbox. Requires `allowUnixSockets = true`. Warns and skips if `SSH_AUTH_SOCK` is unset or not a socket. Defaults to `false`. See [SSH and ssh-agent](#ssh-and-ssh-agent). |
+| `allowedSshHosts` | no | List of `"host"` (port 22) or `"host:port"` (or `"[ipv6]:port"`) entries reachable via SSH when `allowedDomains` is set. Routes SSH through a dedicated raw CONNECT listener on the sandbox proxy, adds `pkgs.openssh` to PATH, and exposes `~/.ssh/config` and `~/.ssh/known_hosts` read-only. Defaults to `[ ]`. See [SSH and ssh-agent](#ssh-and-ssh-agent). |
 | `scanInnerSymlinks` | no | If `false`, skips recursive symlink scanning inside declared `rwDirs`/`roDirs` (useful with `allowNix = true` and large cache directories). Defaults to `true`. |
 | `javaProxyIntegration` | no | If `true`, Java and Maven trust the proxy and send their requests through it. Defaults to `false`. Requires `allowedDomains`, and OpenSSL 3.4 or newer in `pkgs` (nixpkgs 25.05 or newer). See [Domain and internet access](#domain-and-internet-access). |
 
@@ -339,6 +343,32 @@ UNIX-domain sockets are denied by default, because a sandboxed process could use
 Socket access then follows the filesystem grants on both platforms. In paths the agent can write (the project directory and `rwDirs`), the agent can create sockets and connect to them. In read-only paths (`roDirs`, `roFiles`, and the repository root when you launch from a subdirectory), the agent can only connect.
 
 `allowNix = true` requires `allowUnixSockets = true`, because the agent reaches the nix daemon over a UNIX-domain socket.
+
+## SSH and ssh-agent
+
+SSH keys and the host `ssh-agent` are hidden by default. Three options enable SSH access without exposing private key files:
+
+- **`allowSsh = true`** (open network): adds `pkgs.openssh` to PATH and exposes existing `~/.ssh/config` and `~/.ssh/known_hosts` read-only. Private keys under `~/.ssh` stay hidden.
+- **`allowedSshHosts`** (restricted network, requires `allowedDomains`): allows SSH only to exact `"host"` (port 22) or `"host:port"` targets (no subdomain wildcards). The sandbox proxy opens a separate raw `CONNECT` port for SSH (no TLS MITM, with the same loopback/link-local SSRF blocks) and generates a read-only `~/.ssh/config` that `Include`s your host config and adds a fallback `Host * ProxyCommand`. Works even with `allowedDomains = [ ]`.
+- **`allowSshAgent = true`** (requires `allowUnixSockets = true`): adds `pkgs.openssh` to PATH and forwards only the single `SSH_AUTH_SOCK` socket (never its parent directory). If `SSH_AUTH_SOCK` is unset or not a valid UNIX socket at launch, the launcher prints a warning and continues without agent forwarding.
+
+Example for restricted network git-over-SSH and commit signing with the host agent:
+
+```nix
+allowedDomains = [ ];
+allowedSshHosts = [
+  "github.com"
+  "ssh.github.com:443"
+];
+allowSshAgent = true;
+allowUnixSockets = true;
+```
+
+Notes and limits:
+
+- Forwarding `ssh-agent` does not expose private key files, but any process in the sandbox can use keys loaded in that agent to authenticate or sign. Use `ssh-add -c` (confirmation on use) or a dedicated agent with limited keys if you want tighter control.
+- `~/.ssh/known_hosts` is read-only; add new host keys on the host first.
+- External files referenced by `Include` inside `~/.ssh/config` are not automatically mounted; declare them in `optionalRoDirs` / `optionalRoFiles` if needed. A per-host `ProxyCommand` in your host config overrides the fallback `Host * ProxyCommand`.
 
 ## Authentication
 
@@ -531,7 +561,7 @@ When the project directory is a subdirectory of the working tree, readonly acces
 
 Remote operations need authentication. Use HTTPS remotes rather than SSH remotes. The simplest method to authenticate HTTPS operations is to provide the `GITHUB_TOKEN` environment variable. You can also configure a [git credential helper](https://git-scm.com/doc/credential-helpers) that stores your token for reuse, so that you do not need to pass it through an environment variable.
 
-SSH remotes (for example `git@github.com:...`) do not work by default. The sandbox masks `$HOME`, so the agent cannot read your SSH keys. When you set `allowedDomains`, the proxy handles only HTTP and HTTPS, so it blocks all SSH traffic. To use SSH remotes, expose your SSH directory with `rwDirs` (for example `$HOME/.ssh`), and leave `allowedDomains` unset for open network access. This is not recommended.
+SSH remotes (for example `git@github.com:...`) do not work by default. To enable them without exposing your private key files, use `allowSshAgent = true` (with `allowUnixSockets = true`) together with `allowedSshHosts = [ "github.com" ]` in restricted network mode, or `allowSsh = true` in open network mode. See [SSH and ssh-agent](#ssh-and-ssh-agent).
 
 ### Read-only paths in the git directory
 
@@ -748,7 +778,7 @@ The sandbox is an isolation boundary. It is not an anonymity boundary, and it is
 - With `allowNix = true`, the agent can read and execute all of `/nix/store`. The store is world-readable on the host anyway. See [Using Nix inside the sandbox](#using-nix-inside-the-sandbox).
 - A launch from a subdirectory still exposes the whole working tree. See [What the sandbox exposes](#what-the-sandbox-exposes).
 - The agent can read the whole git directory, including every branch, stash and reflog entry. See [Disabling git](#disabling-git).
-- The agent can use every credential you expose through `rwDirs`, `rwFiles` or `env`, such as `~/.claude`, as your shell can.
+- The agent can use every credential you expose through `rwDirs`, `rwFiles` or `env`, such as `~/.claude`, as your shell can. Likewise, with `allowSshAgent = true`, the agent cannot read your private key files, but it can ask the forwarded `ssh-agent` to sign or authenticate with any key loaded in it.
 - The agent can edit its own `flake.nix` to weaken the next session's sandbox. Add `"$PWD/flake.nix"` to `roFiles` or `maskedFiles` to prevent this.
 - Only the project directory's repo is protected from hook injection. Nested repos, hooks included, are writable.
 - The sandbox does not stop an attacker who already has root, or a kernel bug.
