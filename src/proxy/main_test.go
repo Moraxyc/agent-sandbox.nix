@@ -1441,3 +1441,166 @@ func TestHandleMITMInjectsCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadSSHConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "ssh-allowlist.json")
+	content := `[{"host":"GitHub.COM","port":22},{"host":"2001:0db8::0001","port":2222}]`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write ssh config: %v", err)
+	}
+	cfg, err := loadSSHConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("loadSSHConfig errored: %v", err)
+	}
+	if !cfg[SSHTarget{Host: "github.com", Port: "22"}] {
+		t.Errorf("missing normalized github.com:22 in %v", cfg)
+	}
+	if !cfg[SSHTarget{Host: "2001:db8::1", Port: "2222"}] {
+		t.Errorf("missing canonical IPv6 target in %v", cfg)
+	}
+}
+
+func TestHandleSSHAllowsExactHostPortAndPreservesHalfClose(t *testing.T) {
+	upstreamLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen upstream: %v", err)
+	}
+	defer upstreamLn.Close()
+
+	go func() {
+		conn, err := upstreamLn.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// Wait for client half-close before writing the reply so the test
+		// proves tunnelTCP does not tear down the reverse direction on EOF.
+		data, _ := io.ReadAll(conn)
+		_, _ = conn.Write(append([]byte("SSH-2.0-server:"), data...))
+	}()
+
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	defer proxyLn.Close()
+
+	sshCfg := SSHConfig{
+		{Host: "ssh.github.com", Port: "443"}: true,
+	}
+	redirects := Redirects{
+		"ssh.github.com:443": upstreamLn.Addr().String(),
+	}
+	go func() {
+		conn, err := proxyLn.Accept()
+		if err != nil {
+			return
+		}
+		handleSSH(conn, sshCfg, redirects)
+	}()
+
+	conn, err := net.Dial("tcp", proxyLn.Addr().String())
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	// Port 443 over the SSH listener must be tunneled raw without TLS MITM.
+	fmt.Fprintf(conn, "CONNECT SSH.GitHub.com:443 HTTP/1.1\r\nHost: SSH.GitHub.com:443\r\n\r\n")
+	br := bufio.NewReader(conn)
+	status, err := br.ReadString('\n')
+	if err != nil || !strings.HasPrefix(status, "HTTP/1.1 200") {
+		t.Fatalf("CONNECT response = %q, err = %v", status, err)
+	}
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatalf("read header terminator: %v", err)
+	}
+
+	if _, err := conn.Write([]byte("SSH-2.0-client")); err != nil {
+		t.Fatalf("write banner: %v", err)
+	}
+	conn.(*net.TCPConn).CloseWrite()
+
+	reply, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatalf("read reply: %v", err)
+	}
+	if string(reply) != "SSH-2.0-server:SSH-2.0-client" {
+		t.Errorf("reply = %q, want %q", string(reply), "SSH-2.0-server:SSH-2.0-client")
+	}
+}
+
+func TestHandleSSHRejectsDisallowedTargetsAndMethods(t *testing.T) {
+	sshCfg := SSHConfig{
+		{Host: "github.com", Port: "22"}: true,
+		{Host: "127.0.0.1", Port: "22"}:  true,
+	}
+
+	cases := []struct {
+		name       string
+		raw        string
+		wantPrefix string
+	}{
+		{
+			name:       "unlisted host",
+			raw:        "CONNECT gitlab.com:22 HTTP/1.1\r\nHost: gitlab.com:22\r\n\r\n",
+			wantPrefix: "HTTP/1.1 403",
+		},
+		{
+			name:       "subdomain does not match exact host",
+			raw:        "CONNECT evil.github.com:22 HTTP/1.1\r\nHost: evil.github.com:22\r\n\r\n",
+			wantPrefix: "HTTP/1.1 403",
+		},
+		{
+			name:       "wrong port on listed host",
+			raw:        "CONNECT github.com:2222 HTTP/1.1\r\nHost: github.com:2222\r\n\r\n",
+			wantPrefix: "HTTP/1.1 403",
+		},
+		{
+			name:       "non-CONNECT method rejected",
+			raw:        "GET http://github.com/ HTTP/1.1\r\nHost: github.com\r\n\r\n",
+			wantPrefix: "HTTP/1.1 405",
+		},
+		{
+			name:       "loopback blocked by resolveVetted even when listed",
+			raw:        "CONNECT 127.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:22\r\n\r\n",
+			wantPrefix: "HTTP/1.1 403",
+		},
+		{
+			name:       "non-ASCII host rejected",
+			raw:        "CONNECT bücher.example:22 HTTP/1.1\r\nHost: bücher.example:22\r\n\r\n",
+			wantPrefix: "HTTP/1.1 403",
+		},
+		{
+			name:       "missing port rejected",
+			raw:        "CONNECT github.com HTTP/1.1\r\nHost: github.com\r\n\r\n",
+			wantPrefix: "HTTP/1.1 403",
+		},
+		{
+			name:       "out-of-range port rejected",
+			raw:        "CONNECT github.com:65536 HTTP/1.1\r\nHost: github.com:65536\r\n\r\n",
+			wantPrefix: "HTTP/1.1 403",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer client.Close()
+			go handleSSH(server, sshCfg, Redirects{})
+			client.SetDeadline(time.Now().Add(5 * time.Second))
+			if _, err := io.WriteString(client, c.raw); err != nil {
+				t.Fatalf("write request: %v", err)
+			}
+			status, err := bufio.NewReader(client).ReadString('\n')
+			if err != nil {
+				t.Fatalf("read status: %v", err)
+			}
+			if !strings.HasPrefix(status, c.wantPrefix) {
+				t.Errorf("status = %q, want prefix %q", status, c.wantPrefix)
+			}
+		})
+	}
+}

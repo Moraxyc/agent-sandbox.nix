@@ -53,6 +53,7 @@ SANDBOX_TMPDIR_NAME = "tmp"
 class ProxyState:
     port: int
     pid: int
+    ssh_port: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -173,6 +174,8 @@ def _start_proxy(proxy: ProxySpec, session_dir: Path) -> subprocess.Popen[str]:
         str(session_dir / CA_CERT),
         PROXY_LISTEN_HOST,
     ]
+    if proxy.ssh_allowlist_file is not None:
+        argv.append(str(proxy.ssh_allowlist_file))
     return subprocess.Popen(
         argv,
         stdin=subprocess.PIPE,
@@ -183,7 +186,12 @@ def _start_proxy(proxy: ProxySpec, session_dir: Path) -> subprocess.Popen[str]:
     )
 
 
-def _read_proxy_port(process: subprocess.Popen[str], session_dir: Path) -> int:
+def _read_proxy_ports(
+    process: subprocess.Popen[str],
+    session_dir: Path,
+    *,
+    expect_ssh_port: bool,
+) -> tuple[int, int | None]:
     if process.stdout is None:
         raise SystemExit(f"{ERROR_PREFIX} sandbox proxy stdout was not captured")
 
@@ -218,12 +226,20 @@ def _read_proxy_port(process: subprocess.Popen[str], session_dir: Path) -> int:
             f"{ERROR_PREFIX} sandbox proxy exited with status {process.returncode} "
             f"before reporting a port (see {log})"
         )
+    if expect_ssh_port:
+        match = re.fullmatch(r"([0-9]+)\s+([0-9]+)", reported)
+        if not match:
+            raise SystemExit(
+                f"{ERROR_PREFIX} sandbox proxy reported {reported!r} instead of "
+                f"HTTP and SSH ports (see {log})"
+            )
+        return int(match.group(1)), int(match.group(2))
     if not re.fullmatch(r"[0-9]+", reported):
         raise SystemExit(
             f"{ERROR_PREFIX} sandbox proxy reported {reported!r} instead of a port "
             f"(see {log})"
         )
-    return int(reported)
+    return int(reported), None
 
 
 def kill_proxy(proxy: ProxyState | None) -> None:
@@ -251,12 +267,16 @@ def create_proxy_state(
             process.stdin.close()
         except BrokenPipeError:
             pass
-        port = _read_proxy_port(process, session_dir)
+        port, ssh_port = _read_proxy_ports(
+            process,
+            session_dir,
+            expect_ssh_port=spec.proxy.ssh_allowlist_file is not None,
+        )
     except BaseException:
         if process.poll() is None:
             process.kill()
         raise
-    return ProxyState(port=port, pid=process.pid)
+    return ProxyState(port=port, ssh_port=ssh_port, pid=process.pid)
 
 
 def _populate_nss_db(
