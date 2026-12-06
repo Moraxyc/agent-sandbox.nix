@@ -14,7 +14,11 @@ from launcher.lib.host_state import (
     _path_is_socket,
     _read_host_ssh_agent,
     _read_host_ssh_file,
+    _read_usable_systemd_resolv_conf,
+    _resolv_conf_has_loopback_nameserver,
     get_nix_daemon_socket_path,
+    is_loopback_ip,
+    parse_resolv_conf_nameserver,
 )
 
 CONFIG_SHOW = "\n".join(
@@ -217,3 +221,30 @@ def test_read_host_ssh_file_accepts_regular_file_and_warns_on_non_store_symlink(
     path, warning = _read_host_ssh_file(link)
     assert path is None
     assert warning is not None and "outside permitted paths" in warning
+
+
+def test_resolv_conf_loopback_and_systemd_usability(tmp_path: Path) -> None:
+    assert is_loopback_ip("127.0.0.53")
+    assert is_loopback_ip("::1")
+    assert is_loopback_ip("::1%lo")
+    assert not is_loopback_ip("8.8.8.8")
+    assert parse_resolv_conf_nameserver("# nameserver 127.0.0.1") is None
+    assert parse_resolv_conf_nameserver("nameserver 127.0.0.53") == "127.0.0.53"
+
+    assert _resolv_conf_has_loopback_nameserver(["nameserver 127.0.0.53", "search local"])
+    assert _resolv_conf_has_loopback_nameserver(["nameserver ::1"])
+    assert not _resolv_conf_has_loopback_nameserver(["nameserver 8.8.8.8", "# nameserver 127.0.0.1"])
+
+    empty_systemd = tmp_path / "systemd-empty.conf"
+    empty_systemd.write_text("# comment\nsearch s.mxme.link internal\n")
+    assert _read_usable_systemd_resolv_conf(empty_systemd) is None
+
+    loopback_systemd = tmp_path / "systemd-loopback.conf"
+    loopback_systemd.write_text("nameserver 127.0.0.1\n")
+    assert _read_usable_systemd_resolv_conf(loopback_systemd) is None
+
+    usable_systemd = tmp_path / "systemd-usable.conf"
+    usable_systemd.write_text("nameserver 1.1.1.1\nsearch s.mxme.link\n")
+    assert _read_usable_systemd_resolv_conf(usable_systemd) == usable_systemd
+
+    assert _read_usable_systemd_resolv_conf(tmp_path / "missing.conf") is None
