@@ -295,3 +295,41 @@ def test_ssh_agent_and_tunnel_config_on_darwin() -> None:
     assert f'(allow file-read* (literal "{known_hosts}"))' in lines
     assert (session.sandbox_home / ".ssh" / "config", session.session_dir / "ssh-config") in config.home_symlinks
     assert (session.sandbox_home / ".ssh" / "known_hosts", known_hosts) in config.home_symlinks
+
+
+def test_allow_ssh_stages_includes_and_short_control_dir_on_darwin() -> None:
+    store_cfg = Path("/nix/store/aaa-ssh-config")
+    store_rex = Path("/nix/store/bbb-rex/50-rex.conf")
+    control_dir = Path("/private/tmp/asb-ssh-123456")
+    spec = make_spec_darwin(allow_ssh=True, allow_unix_sockets=True)
+    host = make_host_darwin(
+        ssh_config=store_cfg,
+        ssh_config_text=(
+            f"Include {store_rex}\n"
+            "Host *\n"
+            "    ControlMaster auto\n"
+            "    ControlPath ~/.ssh/master-%r@%n:%p\n"
+        ),
+        ssh_store_includes=((store_rex, "SetEnv TERM=xterm-256color\n"),),
+    )
+    session = make_session_darwin(ssh_control_dir=control_dir)
+
+    config = compute_launch_config(spec, host, session)
+
+    assert config.ssh_config is not None
+    include_path = session.session_dir / "ssh-include-0"
+    assert f"Include {include_path}" in config.ssh_config
+    assert f"    ControlPath {control_dir}/cm-%C" in config.ssh_config
+    assert dict(config.ssh_staged_files) == {
+        "ssh-include-0": "SetEnv TERM=xterm-256color\n"
+    }
+    assert control_dir in config.cleanup
+    assert (session.sandbox_home / ".ssh" / "config", session.session_dir / "ssh-config") in config.home_symlinks
+
+    lines = list(config.seatbelt_profile_lines)
+    assert f'(allow file-read* (literal "{session.session_dir / "ssh-config"}"))' in lines
+    assert f'(allow file-read* (literal "{include_path}"))' in lines
+    assert f'(allow file-read* file-write* (subpath "{control_dir}"))' in lines
+    assert f'(allow network-bind (local unix-socket (subpath "{control_dir}")))' in lines
+    assert f'(allow network-outbound (remote unix-socket (subpath "{control_dir}")))' in lines
+    assert '(allow file-read-metadata (literal "/private/tmp"))' in lines

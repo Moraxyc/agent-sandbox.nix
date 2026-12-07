@@ -19,6 +19,7 @@ from launcher.lib.constants import (
     ERROR_PREFIX,
     INFO_PREFIX,
     LAUNCH_LOG,
+    MAX_DARWIN_SUN_PATH,
     SECRETS_FD,
     WARN_PREFIX,
 )
@@ -48,6 +49,7 @@ from launcher.lib.session_state import (
     SessionStateDarwin,
     create_darwin_sandbox_home,
     create_darwin_sandbox_tmpdir,
+    create_darwin_ssh_control_dir,
     create_firefox_policies,
     create_java_truststore,
     create_nss_db,
@@ -155,6 +157,13 @@ def _prepare_launch_darwin(
         stack.callback(remove_sandbox_dir, sandbox_home)
         sandbox_tmpdir = create_darwin_sandbox_tmpdir(session_dir)
         stack.callback(remove_sandbox_dir, sandbox_tmpdir)
+        ssh_control_dir: Path | None = None
+        if spec.allow_unix_sockets and (spec.allow_ssh or spec.allowed_ssh_hosts):
+            if len(str(sandbox_tmpdir / "cm-")) + 40 <= MAX_DARWIN_SUN_PATH:
+                ssh_control_dir = sandbox_tmpdir
+            else:
+                ssh_control_dir = create_darwin_ssh_control_dir()
+                stack.callback(remove_sandbox_dir, ssh_control_dir)
         proxy = create_proxy_state(spec, session_dir, secrets)
         stack.callback(kill_proxy, proxy)
 
@@ -168,6 +177,7 @@ def _prepare_launch_darwin(
             java_truststore=java_truststore,
             sandbox_home=sandbox_home,
             sandbox_tmpdir=sandbox_tmpdir,
+            ssh_control_dir=ssh_control_dir,
         )
         config = darwin_compute.compute_launch_config(spec, host, session)
         write_launch_config_darwin(config, session)

@@ -13,6 +13,7 @@ from launcher.lib.host_state import (
     _get_workspace_dir,
     _path_is_socket,
     _read_host_ssh_agent,
+    _read_host_ssh_config,
     _read_host_ssh_file,
     _read_usable_systemd_resolv_conf,
     _resolv_conf_has_loopback_nameserver,
@@ -221,6 +222,20 @@ def test_read_host_ssh_file_accepts_regular_file_and_warns_on_non_store_symlink(
     path, warning = _read_host_ssh_file(link)
     assert path is None
     assert warning is not None and "outside permitted paths" in warning
+
+
+def test_read_host_ssh_config_reads_text_and_reports_unreadable(tmp_path: Path) -> None:
+    cfg = tmp_path / "config"
+    cfg.write_text("Host demo\n    User alice\n")
+    text, includes, warnings = _read_host_ssh_config(cfg)
+    assert text == "Host demo\n    User alice\n"
+    assert includes == ()
+    assert warnings == ()
+
+    missing_text, missing_includes, missing_warnings = _read_host_ssh_config(tmp_path / "missing")
+    assert missing_text is None
+    assert missing_includes == ()
+    assert any("could not read" in w for w in missing_warnings)
 
 
 def test_resolv_conf_loopback_and_systemd_usability(tmp_path: Path) -> None:

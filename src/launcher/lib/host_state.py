@@ -19,6 +19,7 @@ from launcher.lib.build_spec import (
 )
 from launcher.lib.constants import ERROR_PREFIX, WARN_PREFIX
 from launcher.lib.git_state import GitState, _find_work_tree_root, read_git_state
+from launcher.lib.ssh_config import expand_store_includes
 from launcher.lib.symlinks import ResolvedPath, Symlink, resolve_path
 
 SYSTEMD_RESOLV_CONF = Path("/run/systemd/resolve/resolv.conf")
@@ -92,6 +93,8 @@ class HostState:
     ssh_agent_socket: Path | None
     ssh_agent_raw: str | None
     ssh_config: Path | None
+    ssh_config_text: str | None
+    ssh_store_includes: tuple[tuple[Path, str], ...]
     ssh_known_hosts: Path | None
     ssh_warnings: tuple[str, ...]
 
@@ -565,6 +568,16 @@ def _read_host_ssh_agent() -> tuple[Path | None, str | None]:
     return None, raw
 
 
+def _read_host_ssh_config(
+    ssh_config: Path,
+) -> tuple[str | None, tuple[tuple[Path, str], ...], tuple[str, ...]]:
+    try:
+        raw_text = ssh_config.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return None, (), (f"{WARN_PREFIX} could not read {ssh_config}: {error}",)
+    return expand_store_includes(raw_text, store_root=_NIX_STORE)
+
+
 def _read_host_ssh_file(candidate: Path) -> tuple[Path | None, str | None]:
     """Read a safe host ~/.ssh file (config or known_hosts). Regular files and
     symlinks landing in /nix/store (e.g. Home Manager) are exposed read-only;
@@ -610,6 +623,8 @@ class _CommonHostState(TypedDict):
     ssh_agent_socket: Path | None
     ssh_agent_raw: str | None
     ssh_config: Path | None
+    ssh_config_text: str | None
+    ssh_store_includes: tuple[tuple[Path, str], ...]
     ssh_known_hosts: Path | None
     ssh_warnings: tuple[str, ...]
 
@@ -717,12 +732,19 @@ def _common_host_state(
         ssh_agent_socket, ssh_agent_raw = _read_host_ssh_agent()
 
     ssh_config: Path | None = None
+    ssh_config_text: str | None = None
+    ssh_store_includes: tuple[tuple[Path, str], ...] = ()
     ssh_known_hosts: Path | None = None
     ssh_warnings: list[str] = []
     if spec.allow_ssh or spec.allowed_ssh_hosts:
         ssh_config, config_warning = _read_host_ssh_file(real_home / ".ssh" / "config")
         if config_warning is not None:
             ssh_warnings.append(config_warning)
+        if ssh_config is not None:
+            ssh_config_text, ssh_store_includes, include_warnings = _read_host_ssh_config(
+                ssh_config
+            )
+            ssh_warnings.extend(include_warnings)
         ssh_known_hosts, kh_warning = _read_host_ssh_file(
             real_home / ".ssh" / "known_hosts"
         )
@@ -759,6 +781,8 @@ def _common_host_state(
         ssh_agent_socket=ssh_agent_socket,
         ssh_agent_raw=ssh_agent_raw,
         ssh_config=ssh_config,
+        ssh_config_text=ssh_config_text,
+        ssh_store_includes=ssh_store_includes,
         ssh_known_hosts=ssh_known_hosts,
         ssh_warnings=tuple(ssh_warnings),
     )

@@ -18,9 +18,12 @@ from launcher.lib.constants import (
     SANDBOX_HOST_SSH_CONFIG,
     SANDBOX_JAVA_TRUSTSTORE,
     SANDBOX_SSH_AGENT_SOCK,
+    SANDBOX_SSH_CONTROL_PATH_LINUX,
+    SANDBOX_SSH_INCLUDE_PREFIX,
     SECCOMP_FD,
     SECCOMP_FILTER,
     SSH_CONFIG,
+    SSH_HOST_CONFIG,
     WARN_PREFIX,
 )
 from launcher.lib.git_state import (
@@ -50,9 +53,9 @@ from launcher.lib.launch_config.shared import (
     get_ssh_agent_warnings,
     is_already_bound,
     is_path_declared,
-    render_ssh_tunnel_config,
 )
 from launcher.lib.session_state import SessionState
+from launcher.lib.ssh_config import StagedSshFiles, prepare_sandbox_ssh_files
 
 NIX_VAR = Path("/nix/var")
 SANDBOX_TMPDIR = Path("/tmp")
@@ -241,6 +244,7 @@ def _get_bwrap_args(
     binds: DeclaredBinds,
     git_args: Sequence[str],
     has_ssh_tunnel_config: bool,
+    staged_ssh: StagedSshFiles,
     has_generated_resolv_conf: bool,
 ) -> list[str]:
     args: list[str] = []
@@ -323,9 +327,14 @@ def _get_bwrap_args(
     if host.ssh_agent_socket is not None:
         args += ["--ro-bind", str(host.ssh_agent_socket), SANDBOX_SSH_AGENT_SOCK]
 
+    for filename, mount_path in staged_ssh.include_mounts:
+        args += ["--ro-bind", str(session.session_dir / filename), mount_path]
+
     sandbox_ssh_dir = host.real_home / ".ssh"
     if has_ssh_tunnel_config:
-        if host.ssh_config is not None:
+        if staged_ssh.has_host_config_file:
+            args += ["--ro-bind", str(session.session_dir / SSH_HOST_CONFIG), SANDBOX_HOST_SSH_CONFIG]
+        elif host.ssh_config is not None:
             args += ["--ro-bind", str(host.ssh_config), SANDBOX_HOST_SSH_CONFIG]
         args += [
             "--ro-bind",
@@ -334,10 +343,16 @@ def _get_bwrap_args(
         ]
     elif (
         spec.allow_ssh
-        and host.ssh_config is not None
         and not is_path_declared(sandbox_ssh_dir / "config", host.declared)
     ):
-        args += ["--ro-bind", str(host.ssh_config), str(sandbox_ssh_dir / "config")]
+        if staged_ssh.ssh_config is not None:
+            args += [
+                "--ro-bind",
+                str(session.session_dir / SSH_CONFIG),
+                str(sandbox_ssh_dir / "config"),
+            ]
+        elif host.ssh_config is not None:
+            args += ["--ro-bind", str(host.ssh_config), str(sandbox_ssh_dir / "config")]
 
     if (
         (spec.allow_ssh or spec.allowed_ssh_hosts)
@@ -402,18 +417,27 @@ def compute_launch_config(
 
     proxy_port = session.proxy.port if session.proxy is not None else None
     ssh_proxy_port = session.proxy.ssh_port if session.proxy is not None else None
-    ssh_config: str | None = None
+    tunnel: tuple[Path, str, int] | None = None
     if (
         ssh_proxy_port is not None
         and spec.proxy is not None
         and spec.proxy.ssh_connect_binary is not None
     ):
-        ssh_config = render_ssh_tunnel_config(
-            spec.proxy.ssh_connect_binary,
-            PASTA_GATEWAY_IP,
-            ssh_proxy_port,
-            SANDBOX_HOST_SSH_CONFIG if host.ssh_config is not None else None,
-        )
+        tunnel = (spec.proxy.ssh_connect_binary, PASTA_GATEWAY_IP, ssh_proxy_port)
+
+    control_path = SANDBOX_SSH_CONTROL_PATH_LINUX if spec.allow_unix_sockets else None
+    staged_ssh = prepare_sandbox_ssh_files(
+        allow_ssh=spec.allow_ssh,
+        config_declared=is_path_declared(host.real_home / ".ssh" / "config", host.declared),
+        has_host_ssh_config=host.ssh_config is not None,
+        ssh_config_text=host.ssh_config_text,
+        ssh_store_includes=host.ssh_store_includes,
+        control_path=control_path,
+        include_mount_path=lambda idx: f"{SANDBOX_SSH_INCLUDE_PREFIX}{idx}",
+        tunnel=tunnel,
+        host_config_include_path=SANDBOX_HOST_SSH_CONFIG,
+    )
+    ssh_config = staged_ssh.ssh_config
     sysctls: dict[str, str] = {}
     if spec.allowed_host_ports is None or spec.allowed_host_ports:
         # DNAT from the sandbox's loopback needs route_localnet, which no nft
@@ -443,7 +467,8 @@ def compute_launch_config(
         git,
         binds,
         git_args,
-        ssh_config is not None,
+        tunnel is not None,
+        staged_ssh,
         resolv_conf is not None,
     )
 
@@ -502,6 +527,7 @@ def compute_launch_config(
         cleanup_if_empty=tuple(masked),
         warnings=tuple(warnings) + binds.warnings,
         ssh_config=ssh_config,
+        ssh_staged_files=staged_ssh.staged_files,
         bwrap_args=tuple(bwrap_args),
         network=NetworkConfig(
             nft=spec.dependencies.nft,

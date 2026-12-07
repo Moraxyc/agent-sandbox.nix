@@ -5,6 +5,7 @@ from launcher.lib.launch_config.darwin.seatbelt import (
     network_open,
     network_restricted,
     ssh_agent,
+    ssh_control_dir,
     ssh_files,
 )
 
@@ -59,3 +60,7 @@ def test_ssh_agent_and_files_rules_are_pinned_to_literals() -> None:
     cfg = Path("/Users/someone/.ssh/config")
     file_lines = ssh_files([cfg])
     assert f'(allow file-read* (literal "{cfg}"))' in file_lines
+
+    ctrl_dir = Path("/private/tmp/asb-ssh-123")
+    ctrl_lines = ssh_control_dir(ctrl_dir)
+    assert f'(allow file-read* file-write* (subpath "{ctrl_dir}"))' in ctrl_lines

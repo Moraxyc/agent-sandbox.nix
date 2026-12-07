@@ -69,6 +69,7 @@ class SessionState:
 class SessionStateDarwin(SessionState):
     sandbox_home: Path
     sandbox_tmpdir: Path
+    ssh_control_dir: Path | None = None
 
 
 def _get_sessions_root() -> Path:
@@ -157,6 +158,16 @@ def create_darwin_sandbox_home(session_dir: Path) -> Path:
 
 def create_darwin_sandbox_tmpdir(session_dir: Path) -> Path:
     return _create_sandbox_dir(session_dir, SANDBOX_TMPDIR_NAME)
+
+
+def create_darwin_ssh_control_dir() -> Path:
+    try:
+        directory = Path(tempfile.mkdtemp(prefix="asb-ssh-", dir="/tmp"))
+    except OSError as error:
+        raise SystemExit(
+            f"{ERROR_PREFIX} could not create the SSH ControlMaster directory: {error}"
+        ) from error
+    return Path(os.path.realpath(directory))
 
 
 def remove_sandbox_dir(directory: Path) -> None:

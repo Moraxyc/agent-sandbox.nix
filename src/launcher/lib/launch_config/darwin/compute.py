@@ -12,9 +12,12 @@ from launcher.lib.constants import (
     CA_CERT,
     NO_PROXY_HOSTS,
     PASSWD,
+    MAX_DARWIN_SUN_PATH,
     PROXY_LISTEN_HOST,
     SEATBELT_PROFILE,
     SSH_CONFIG,
+    SSH_HOST_CONFIG,
+    SSH_INCLUDE_PREFIX,
     WARN_PREFIX,
 )
 from launcher.lib.git_state import (
@@ -35,9 +38,9 @@ from launcher.lib.launch_config.shared import (
     get_ssh_agent_warnings,
     get_store_symlink_targets,
     is_path_declared,
-    render_ssh_tunnel_config,
 )
 from launcher.lib.session_state import SessionStateDarwin
+from launcher.lib.ssh_config import StagedSshFiles, prepare_sandbox_ssh_files
 
 SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 SYSTEM_ENV = Path("/usr/bin/env")
@@ -99,6 +102,12 @@ def _get_traversal_ancestors(
 
     if host.ssh_agent_socket is not None:
         ancestors += _get_ancestors(host.ssh_agent_socket, Path("/"))
+    if (
+        session.ssh_control_dir is not None
+        and session.ssh_control_dir != session.sandbox_tmpdir
+    ):
+        ancestors.append(session.ssh_control_dir)
+        ancestors += _get_ancestors(session.ssh_control_dir, Path("/"))
     for ssh_file in ssh_readable_files:
         ancestors += _get_ancestors(ssh_file, Path("/"))
 
@@ -120,6 +129,7 @@ def _get_home_symlinks(
     host: HostStateDarwin,
     session: SessionStateDarwin,
     has_ssh_tunnel_config: bool,
+    staged_ssh: StagedSshFiles,
 ) -> tuple[list[tuple[Path, Path]], list[str]]:
     # Only paths under the real home need a link; anything else is reachable
     # at its own absolute path. Overlapping declarations are refused before
@@ -155,7 +165,10 @@ def _get_home_symlinks(
             )
         return planted, warnings
 
-    if has_ssh_tunnel_config:
+    if (
+        staged_ssh.ssh_config is not None
+        and not is_path_declared(real_ssh_config, host.declared)
+    ):
         planted.append((sandbox_home / ".ssh" / "config", session.session_dir / SSH_CONFIG))
     elif (
         spec.allow_ssh
@@ -185,7 +198,10 @@ class _UnixSocketScope:
 
 
 def _get_unix_socket_scope(
-    host: HostStateDarwin, repo_root: Path | None, sandbox_tmpdir: Path
+    host: HostStateDarwin,
+    repo_root: Path | None,
+    sandbox_tmpdir: Path,
+    ssh_control_dir: Path | None = None,
 ) -> _UnixSocketScope:
     # The repository root joins the connect set: build servers keep their
     # rendezvous sockets at the build root (.bsp, .bloop, nailgun), not the
@@ -197,6 +213,8 @@ def _get_unix_socket_scope(
     # under $TMPDIR. The directory is sandbox-private, so no host listener
     # can live there.
     writable = [host.workspace_dir, sandbox_tmpdir]
+    if ssh_control_dir is not None and ssh_control_dir != sandbox_tmpdir:
+        writable.append(ssh_control_dir)
     for declared in host.declared:
         if isinstance(declared, DeclaredDir) and declared.mode == "rw":
             writable.append(declared.expanded_path)
@@ -364,13 +382,17 @@ def _get_ssh_readable_files(
     host: HostStateDarwin,
     session: SessionStateDarwin,
     has_ssh_tunnel_config: bool,
+    staged_ssh: StagedSshFiles,
 ) -> list[Path]:
     files: list[Path] = []
-    if has_ssh_tunnel_config:
+    if staged_ssh.ssh_config is not None:
         files.append(session.session_dir / SSH_CONFIG)
-        if host.ssh_config is not None:
+    for filename, _ in staged_ssh.staged_files:
+        files.append(session.session_dir / filename)
+    if has_ssh_tunnel_config:
+        if not staged_ssh.has_host_config_file and host.ssh_config is not None:
             files.append(host.ssh_config)
-    elif spec.allow_ssh and host.ssh_config is not None:
+    elif staged_ssh.ssh_config is None and spec.allow_ssh and host.ssh_config is not None:
         files.append(host.ssh_config)
     if (spec.allow_ssh or spec.allowed_ssh_hosts) and host.ssh_known_hosts is not None:
         files.append(host.ssh_known_hosts)
@@ -384,6 +406,7 @@ def _get_profile_lines(
     git: GitState | None,
     store_targets: Sequence[Path],
     has_ssh_tunnel_config: bool,
+    staged_ssh: StagedSshFiles,
 ) -> list[str]:
     repo_root_parent = git.repo_root.parent if git is not None else None
     git_dir = git.common_dir if git is not None else None
@@ -414,7 +437,9 @@ def _get_profile_lines(
     # unix-socket deny by last-match. Before nix_support, so the nested-ro
     # denies can never shadow the daemon socket allow.
     if spec.allow_unix_sockets:
-        scope = _get_unix_socket_scope(host, repo_root, session.sandbox_tmpdir)
+        scope = _get_unix_socket_scope(
+            host, repo_root, session.sandbox_tmpdir, session.ssh_control_dir
+        )
         lines += seatbelt.unix_sockets(
             scope.writable,
             scope.connect_dirs,
@@ -440,13 +465,18 @@ def _get_profile_lines(
     lines += seatbelt.dns_tls(session.session_dir / PASSWD, ca_bundle, ca_cert)
     lines += seatbelt.KEYCHAINS
     lines += seatbelt.temp_dirs(session.sandbox_tmpdir)
+    if (
+        session.ssh_control_dir is not None
+        and session.ssh_control_dir != session.sandbox_tmpdir
+    ):
+        lines += seatbelt.ssh_control_dir(session.ssh_control_dir)
     lines += seatbelt.NIX_STORE_METADATA
     lines += seatbelt.traversal(host.real_home, session.sandbox_home, repo_root_parent)
     lines += seatbelt.sandbox_home(session.sandbox_home)
     lines += seatbelt.workspace(host.workspace_dir, repo_root, git_dir)
     lines += seatbelt.TIMEZONE
     ssh_readable_files = _get_ssh_readable_files(
-        spec, host, session, has_ssh_tunnel_config
+        spec, host, session, has_ssh_tunnel_config, staged_ssh
     )
     lines += seatbelt.declared_paths(host.declared)
     lines += seatbelt.ssh_files(ssh_readable_files)
@@ -540,23 +570,59 @@ def compute_launch_config(
             str(session.sandbox_home),
         )
 
-    ssh_config: str | None = None
+    tunnel: tuple[Path, str, int] | None = None
     if (
         session.proxy is not None
         and session.proxy.ssh_port is not None
         and spec.proxy is not None
         and spec.proxy.ssh_connect_binary is not None
     ):
-        ssh_config = render_ssh_tunnel_config(
+        tunnel = (
             spec.proxy.ssh_connect_binary,
             PROXY_LISTEN_HOST,
             session.proxy.ssh_port,
-            str(host.ssh_config) if host.ssh_config is not None else None,
         )
+
+    control_dir = (
+        session.ssh_control_dir
+        if spec.allow_unix_sockets and session.ssh_control_dir is not None
+        else (
+            session.sandbox_tmpdir
+            if spec.allow_unix_sockets
+            and (spec.allow_ssh or tunnel is not None)
+            and len(str(session.sandbox_tmpdir / "cm-")) + 40 <= MAX_DARWIN_SUN_PATH
+            else None
+        )
+    )
+    control_path = f"{control_dir}/cm-%C" if control_dir is not None else None
+    host_config_include_path = (
+        str(session.session_dir / SSH_HOST_CONFIG)
+        if host.ssh_config_text is not None
+        else (str(host.ssh_config) if host.ssh_config is not None else "")
+    )
+    staged_ssh = prepare_sandbox_ssh_files(
+        allow_ssh=spec.allow_ssh,
+        config_declared=is_path_declared(host.real_home / ".ssh" / "config", host.declared),
+        has_host_ssh_config=host.ssh_config is not None,
+        ssh_config_text=host.ssh_config_text,
+        ssh_store_includes=host.ssh_store_includes,
+        control_path=control_path,
+        include_mount_path=lambda idx: str(session.session_dir / f"{SSH_INCLUDE_PREFIX}{idx}"),
+        tunnel=tunnel,
+        host_config_include_path=host_config_include_path,
+    )
+    ssh_config = staged_ssh.ssh_config
     home_symlinks, symlink_warnings = _get_home_symlinks(
-        spec, host, session, ssh_config is not None
+        spec, host, session, tunnel is not None, staged_ssh
     )
     warnings += symlink_warnings
+
+    cleanup_paths: list[Path] = [session.sandbox_home, session.sandbox_tmpdir]
+    if (
+        session.ssh_control_dir is not None
+        and session.ssh_control_dir != session.sandbox_tmpdir
+    ):
+        cleanup_paths.append(session.ssh_control_dir)
 
     return SandboxLaunchConfigDarwin(
         argv_before_env=tuple(argv_before_env),
@@ -564,13 +630,14 @@ def compute_launch_config(
         append_env=append_env,
         passwd=_get_passwd(host),
         ca_bundle=ca_bundle,
-        cleanup=(session.sandbox_home, session.sandbox_tmpdir),
+        cleanup=tuple(cleanup_paths),
         cleanup_if_empty=(),
         warnings=tuple(warnings),
         ssh_config=ssh_config,
+        ssh_staged_files=staged_ssh.staged_files,
         seatbelt_profile_lines=tuple(
             _get_profile_lines(
-                spec, host, session, git, store_targets, ssh_config is not None
+                spec, host, session, git, store_targets, tunnel is not None, staged_ssh
             )
         ),
         home_symlinks=tuple(home_symlinks),

@@ -20,12 +20,17 @@ NSS_DB = "nssdb"
 FIREFOX_POLICIES = "firefox-policies.json"
 JAVA_TRUSTSTORE = "java-truststore.p12"
 SSH_CONFIG = "ssh-config"
+SSH_HOST_CONFIG = "ssh-host-config"
+SSH_INCLUDE_PREFIX = "ssh-include-"
 # Fixed rather than the session directory's own, so nothing inside the sandbox
 # learns where that is.
 SANDBOX_CA_CERT = "/tmp/sandbox-ca-cert.pem"
 SANDBOX_JAVA_TRUSTSTORE = "/tmp/sandbox-java-truststore.p12"
 SANDBOX_SSH_AGENT_SOCK = "/tmp/sandbox-ssh-agent.sock"
 SANDBOX_HOST_SSH_CONFIG = "/tmp/sandbox-host-ssh-config"
+SANDBOX_SSH_INCLUDE_PREFIX = "/tmp/sandbox-ssh-include-"
+SANDBOX_SSH_CONTROL_PATH_LINUX = "/tmp/sandbox-ssh-cm-%C"
+MAX_DARWIN_SUN_PATH = 103
 PROXY_PID = "proxy.pid"
 PROXY_LOG = "proxy.log"
 LAUNCH_LOG = "launch.log"

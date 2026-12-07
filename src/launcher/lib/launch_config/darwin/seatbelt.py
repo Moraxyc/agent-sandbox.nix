@@ -423,6 +423,14 @@ def ssh_files(files: Sequence[Path]) -> list[str]:
     ]
 
 
+def ssh_control_dir(directory: Path) -> list[str]:
+    return [
+        "",
+        ";; SSH ControlMaster socket directory",
+        f'(allow file-read* file-write* (subpath "{directory}"))',
+    ]
+
+
 def unix_sockets(
     writable_dirs: Sequence[Path],
     connect_dirs: Sequence[Path],

@@ -343,3 +343,74 @@ def test_ssh_tunnel_generates_proxy_command_config_and_opens_nft_port() -> None:
         "add rule ip sandbox_filter output ip daddr 10.0.2.2 tcp dport 23456 accept"
         in config.network.rules
     )
+
+
+def test_allow_ssh_stages_store_config_and_includes_with_control_path() -> None:
+    store_cfg = Path("/nix/store/aaa-ssh-config")
+    store_rex = Path("/nix/store/bbb-rex/50-rex.conf")
+    spec = make_spec_linux(allow_ssh=True, allow_unix_sockets=True)
+    host = make_host_linux(
+        ssh_config=store_cfg,
+        ssh_config_text=(
+            f"Include ~/.ssh/extra_config {store_rex}\n"
+            "Host *\n"
+            "    ControlMaster auto\n"
+            "    ControlPath ~/.ssh/master-%r@%n:%p\n"
+        ),
+        ssh_store_includes=((store_rex, 'Match exec "true"\n    SetEnv TERM=xterm-256color\n'),),
+    )
+    session = make_session()
+
+    config = compute_launch_config(spec, host, session)
+
+    assert config.ssh_config is not None
+    assert "Include ~/.ssh/extra_config /tmp/sandbox-ssh-include-0" in config.ssh_config
+    assert "    ControlPath /tmp/sandbox-ssh-cm-%C" in config.ssh_config
+    assert dict(config.ssh_staged_files) == {
+        "ssh-include-0": 'Match exec "true"\n    SetEnv TERM=xterm-256color\n'
+    }
+    assert _contains_run(
+        config.bwrap_args,
+        ["--ro-bind", str(session.session_dir / "ssh-config"), "/home/someone/.ssh/config"],
+    )
+    assert _contains_run(
+        config.bwrap_args,
+        ["--ro-bind", str(session.session_dir / "ssh-include-0"), "/tmp/sandbox-ssh-include-0"],
+    )
+    assert str(store_cfg) not in config.bwrap_args
+    assert str(store_rex) not in config.bwrap_args
+
+
+def test_ssh_tunnel_stages_host_config_instead_of_binding_store_path() -> None:
+    store_cfg = Path("/nix/store/aaa-ssh-config")
+    proxy_spec = ProxySpec(
+        binary=Path("/nix/store/proxy/bin/sandbox-proxy"),
+        allowlist_file=Path("/nix/store/allowlist.json"),
+        ssh_allowlist_file=Path("/nix/store/ssh-allowlist.json"),
+        ssh_connect_binary=Path("/nix/store/proxy/bin/sandbox-ssh-connect"),
+        redirects={},
+    )
+    spec = dataclasses.replace(
+        make_spec_linux(
+            allow_unix_sockets=True,
+            allowed_ssh_hosts=(AllowedSshHost(host="github.com", port=22),),
+        ),
+        proxy=proxy_spec,
+    )
+    host = make_host_linux(
+        ssh_config=store_cfg,
+        ssh_config_text="Host demo\n    User alice\n",
+    )
+    session = make_session(proxy_port=12345, ssh_proxy_port=23456)
+
+    config = compute_launch_config(spec, host, session)
+
+    assert config.ssh_config is not None
+    assert 'Include "/tmp/sandbox-host-ssh-config"' in config.ssh_config
+    assert "    ControlPath /tmp/sandbox-ssh-cm-%C" in config.ssh_config
+    assert dict(config.ssh_staged_files)["ssh-host-config"] == "Host demo\n    User alice\n"
+    assert _contains_run(
+        config.bwrap_args,
+        ["--ro-bind", str(session.session_dir / "ssh-host-config"), "/tmp/sandbox-host-ssh-config"],
+    )
+    assert str(store_cfg) not in config.bwrap_args

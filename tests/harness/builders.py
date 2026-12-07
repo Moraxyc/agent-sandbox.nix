@@ -168,6 +168,8 @@ def make_host_darwin(
     ssh_agent_socket: Path | None = None,
     ssh_agent_raw: str | None = None,
     ssh_config: Path | None = None,
+    ssh_config_text: str | None = None,
+    ssh_store_includes: tuple[tuple[Path, str], ...] = (),
     ssh_known_hosts: Path | None = None,
     ssh_warnings: tuple[str, ...] = (),
 ) -> HostStateDarwin:
@@ -192,6 +194,8 @@ def make_host_darwin(
         ssh_agent_socket=ssh_agent_socket,
         ssh_agent_raw=ssh_agent_raw,
         ssh_config=ssh_config,
+        ssh_config_text=ssh_config_text,
+        ssh_store_includes=ssh_store_includes,
         ssh_known_hosts=ssh_known_hosts,
         ssh_warnings=ssh_warnings,
         tty=None,
@@ -215,6 +219,8 @@ def make_host_linux(
     ssh_agent_socket: Path | None = None,
     ssh_agent_raw: str | None = None,
     ssh_config: Path | None = None,
+    ssh_config_text: str | None = None,
+    ssh_store_includes: tuple[tuple[Path, str], ...] = (),
     ssh_known_hosts: Path | None = None,
     ssh_warnings: tuple[str, ...] = (),
     resolv_conf_names_loopback: bool = False,
@@ -242,6 +248,8 @@ def make_host_linux(
         ssh_agent_socket=ssh_agent_socket,
         ssh_agent_raw=ssh_agent_raw,
         ssh_config=ssh_config,
+        ssh_config_text=ssh_config_text,
+        ssh_store_includes=ssh_store_includes,
         ssh_known_hosts=ssh_known_hosts,
         ssh_warnings=ssh_warnings,
         resolv_conf_names_loopback=resolv_conf_names_loopback,
@@ -280,6 +288,7 @@ def make_session_darwin(
     proxy_port: int | None = None,
     ssh_proxy_port: int | None = None,
     java_truststore: Path | None = None,
+    ssh_control_dir: Path | None = None,
 ) -> SessionStateDarwin:
     proxy = (
         None
@@ -294,4 +303,5 @@ def make_session_darwin(
         java_truststore=java_truststore,
         sandbox_home=_SESSION_DIR / "home",
         sandbox_tmpdir=_SESSION_DIR / "tmp",
+        ssh_control_dir=ssh_control_dir,
     )
