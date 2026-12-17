@@ -14,6 +14,8 @@ from launcher.lib.constants import ERROR_PREFIX
 class ProxySpec:
     binary: Path
     allowlist_file: Path
+    ssh_allowlist_file: Path | None = None
+    ssh_connect_binary: Path | None = None
     # Testing only; empty in production builds.
     redirects: Mapping[str, str]
 
@@ -21,10 +23,20 @@ class ProxySpec:
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
         binary = Path(data["binary"])
         allowlist_file = Path(data["allowlist_file"])
+        ssh_allowlist_raw = data.get("ssh_allowlist_file")
+        ssh_allowlist_file = (
+            None if ssh_allowlist_raw is None else Path(ssh_allowlist_raw)
+        )
+        ssh_connect_raw = data.get("ssh_connect_binary")
+        ssh_connect_binary = (
+            None if ssh_connect_raw is None else Path(ssh_connect_raw)
+        )
         redirects = dict(data["redirects"])
         return cls(
             binary=binary,
             allowlist_file=allowlist_file,
+            ssh_allowlist_file=ssh_allowlist_file,
+            ssh_connect_binary=ssh_connect_binary,
             redirects=redirects,
         )
 
@@ -66,6 +78,16 @@ class PublishedPort:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
         return cls(port=int(data["port"]), bind_addr=str(data["bind_addr"]))
+
+
+@dataclass(frozen=True, kw_only=True)
+class AllowedSshHost:
+    host: str
+    port: int
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return cls(host=str(data["host"]), port=int(data["port"]))
 
 
 def _get_nix(data: Mapping[str, Any]) -> Path | None:
@@ -141,6 +163,9 @@ class SandboxBuildSpec:
     allow_unix_sockets: bool
     allow_headless_browsers: tuple[str, ...]
     allow_gpu: bool
+    allow_ssh: bool
+    allow_ssh_agent: bool
+    allowed_ssh_hosts: tuple[AllowedSshHost, ...]
     scan_inner_symlinks: bool
     java_proxy_integration: bool
     # Unexpanded: "$HOME/.claude" is not a path yet. They become Path in
@@ -199,6 +224,9 @@ class _CommonBuildSpec(TypedDict):
     allow_unix_sockets: bool
     allow_headless_browsers: tuple[str, ...]
     allow_gpu: bool
+    allow_ssh: bool
+    allow_ssh_agent: bool
+    allowed_ssh_hosts: tuple[AllowedSshHost, ...]
     scan_inner_symlinks: bool
     java_proxy_integration: bool
     rw_dirs: tuple[str, ...]
@@ -237,6 +265,10 @@ def _common_build_spec(data: Mapping[str, Any]) -> _CommonBuildSpec:
         PublishedPort.from_dict(entry) for entry in data["published_ports"]
     )
 
+    allowed_ssh_hosts = tuple(
+        AllowedSshHost.from_dict(entry) for entry in data["allowed_ssh_hosts"]
+    )
+
     proxy_data = data.get("proxy")
     if proxy_data is None:
         proxy = None
@@ -252,6 +284,9 @@ def _common_build_spec(data: Mapping[str, Any]) -> _CommonBuildSpec:
         allow_unix_sockets=data["allow_unix_sockets"],
         allow_headless_browsers=tuple(data["allow_headless_browsers"]),
         allow_gpu=data["allow_gpu"],
+        allow_ssh=data["allow_ssh"],
+        allow_ssh_agent=data["allow_ssh_agent"],
+        allowed_ssh_hosts=allowed_ssh_hosts,
         scan_inner_symlinks=data["scan_inner_symlinks"],
         java_proxy_integration=data["java_proxy_integration"],
         rw_dirs=tuple(data["rw_dirs"]),
