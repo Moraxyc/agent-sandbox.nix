@@ -122,6 +122,11 @@ def _write_common(config: SandboxLaunchConfig, session: SessionState) -> None:
         ssh_config_path.write_text(config.ssh_config, encoding="utf-8")
         ssh_config_path.chmod(0o600)
 
+    for filename, content in config.ssh_staged_files:
+        staged_path = session_dir / filename
+        staged_path.write_text(content, encoding="utf-8")
+        staged_path.chmod(0o600)
+
     if session.proxy is not None:
         (session_dir / PROXY_PID).write_text(f"{session.proxy.pid}\n", encoding="utf-8")
 
