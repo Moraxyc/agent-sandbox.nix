@@ -111,6 +111,22 @@ def test_the_outcome_records_what_a_declared_path_expanded_to(
     assert f"rwDir  $HOME/.test-state-dir -> {home}/.test-state-dir" in log.read_text()
 
 
+def test_the_outcome_records_ssh_proxy_port_and_agent_socket(tmp_path: Path) -> None:
+    log = tmp_path / "launch.log"
+    sock = Path("/run/user/1000/ssh-agent.sock")
+
+    write_launch_outcome(
+        log,
+        make_host_darwin(ssh_agent_socket=sock),
+        make_session_darwin(proxy_port=12345, ssh_proxy_port=23456),
+        [],
+    )
+
+    text = log.read_text()
+    assert "proxy:             port 12345, ssh port 23456 (pid 1)" in text
+    assert f"ssh agent socket:  {sock}" in text
+
+
 def test_an_rw_dir_holding_the_sessions_root_warns(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

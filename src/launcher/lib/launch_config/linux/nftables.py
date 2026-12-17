@@ -8,6 +8,7 @@ def get_nft_rules(
     proxy_port: int | None,
     allowed_host_ports: Sequence[int] | None,
     published_ports: Sequence[int] = (),
+    ssh_proxy_port: int | None = None,
 ) -> list[str]:
     """Restricted mode drops everything by default and permits only
     in-namespace loopback and TCP to the proxy. Open mode drops only traffic
@@ -70,6 +71,11 @@ def get_nft_rules(
             f"add rule ip sandbox_filter output ip daddr {gateway_ip} "
             f"tcp dport {proxy_port} accept"
         )
+        if ssh_proxy_port is not None:
+            rules.append(
+                f"add rule ip sandbox_filter output ip daddr {gateway_ip} "
+                f"tcp dport {ssh_proxy_port} accept"
+            )
     rules += [
         f"add rule ip sandbox_filter output ip daddr {gateway_ip} {match} accept"
         for match in matches

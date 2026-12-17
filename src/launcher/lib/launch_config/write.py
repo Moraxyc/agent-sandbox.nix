@@ -17,6 +17,7 @@ from launcher.lib.constants import (
     PROXY_PID,
     SEATBELT_PROFILE,
     SECCOMP_FILTER,
+    SSH_CONFIG,
 )
 from launcher.lib.launch_config.darwin.compute import SandboxLaunchConfigDarwin
 from launcher.lib.launch_config.linux.compute import SandboxLaunchConfigLinux
@@ -114,6 +115,11 @@ def _write_common(config: SandboxLaunchConfig, session: SessionState) -> None:
     # so this cannot run before the proxy has reported its port.
     if config.ca_bundle:
         _write_concatenated(session_dir / CA_BUNDLE, config.ca_bundle)
+
+    if config.ssh_config is not None:
+        ssh_config_path = session_dir / SSH_CONFIG
+        ssh_config_path.write_text(config.ssh_config, encoding="utf-8")
+        ssh_config_path.chmod(0o600)
 
     if session.proxy is not None:
         (session_dir / PROXY_PID).write_text(f"{session.proxy.pid}\n", encoding="utf-8")

@@ -1,5 +1,12 @@
+from pathlib import Path
+
 from launcher.lib.build_spec import PublishedPort
-from launcher.lib.launch_config.darwin.seatbelt import network_open, network_restricted
+from launcher.lib.launch_config.darwin.seatbelt import (
+    network_open,
+    network_restricted,
+    ssh_agent,
+    ssh_files,
+)
 
 PROXY_PORT = 12345
 
@@ -35,3 +42,20 @@ def test_no_published_ports_emit_no_inbound_rules() -> None:
     lines = network_restricted(PROXY_PORT, [], [])
 
     assert not any("network-inbound" in line for line in lines)
+
+
+def test_network_restricted_admits_ssh_proxy_port() -> None:
+    lines = network_restricted(PROXY_PORT, [], [], ssh_proxy_port=23456)
+
+    assert '(allow network-outbound (remote ip "localhost:23456"))' in lines
+
+
+def test_ssh_agent_and_files_rules_are_pinned_to_literals() -> None:
+    sock = Path("/private/tmp/com.apple.launchd.123/Listeners")
+    agent_lines = ssh_agent(sock)
+    assert f'(allow file-read-metadata (literal "{sock}"))' in agent_lines
+    assert f'  (remote unix-socket (path-literal "{sock}")))' in agent_lines
+
+    cfg = Path("/Users/someone/.ssh/config")
+    file_lines = ssh_files([cfg])
+    assert f'(allow file-read* (literal "{cfg}"))' in file_lines
