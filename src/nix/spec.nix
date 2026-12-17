@@ -18,6 +18,10 @@
   rwFiles,
   roDirs,
   roFiles,
+  optionalRwDirs,
+  optionalRwFiles,
+  optionalRoDirs,
+  optionalRoFiles,
   maskedDirs,
   maskedFiles,
   env,
@@ -136,6 +140,10 @@ let
     rw_files = rwFiles;
     ro_dirs = roDirs;
     ro_files = roFiles;
+    optional_rw_dirs = optionalRwDirs;
+    optional_rw_files = optionalRwFiles;
+    optional_ro_dirs = optionalRoDirs;
+    optional_ro_files = optionalRoFiles;
     masked_dirs = maskedDirs;
     masked_files = maskedFiles;
     # Keys only. The values are runtime shell expressions, emitted as a
