@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Literal, Mapping
 
 from launcher.lib.build_spec import (
+    AllowedSshHost,
     DependenciesDarwin,
     DependenciesLinux,
     InjectedCredentialSpec,
@@ -22,6 +23,10 @@ def make_spec_linux(
     *,
     allow_nix: bool = False,
     allow_gpu: bool = False,
+    allow_ssh: bool = False,
+    allow_ssh_agent: bool = False,
+    allowed_ssh_hosts: tuple[AllowedSshHost, ...] = (),
+    allow_unix_sockets: bool | None = None,
     allowed_host_ports: tuple[int, ...] | None = (),
     published_ports: tuple[PublishedPort, ...] = (),
     openssl: Path | None = None,
@@ -33,9 +38,16 @@ def make_spec_linux(
         sandbox_path="/bin",
         pkg_config_path="",
         allow_nix=allow_nix,
-        allow_unix_sockets=allow_nix,
+        allow_unix_sockets=(
+            allow_nix or allow_ssh_agent
+            if allow_unix_sockets is None
+            else allow_unix_sockets
+        ),
         allow_headless_browsers=(),
         allow_gpu=allow_gpu,
+        allow_ssh=allow_ssh,
+        allow_ssh_agent=allow_ssh_agent,
+        allowed_ssh_hosts=allowed_ssh_hosts,
         scan_inner_symlinks=True,
         java_proxy_integration=False,
         rw_dirs=(),
@@ -83,6 +95,9 @@ def make_spec_darwin(
     *,
     allow_nix: bool = False,
     allow_unix_sockets: bool = False,
+    allow_ssh: bool = False,
+    allow_ssh_agent: bool = False,
+    allowed_ssh_hosts: tuple[AllowedSshHost, ...] = (),
     env_keys: tuple[str, ...] = (),
     injected_credentials: Mapping[str, InjectedCredentialSpec] | None = None,
     openssl: Path | None = None,
@@ -97,6 +112,9 @@ def make_spec_darwin(
         allow_unix_sockets=allow_unix_sockets,
         allow_headless_browsers=(),
         allow_gpu=False,
+        allow_ssh=allow_ssh,
+        allow_ssh_agent=allow_ssh_agent,
+        allowed_ssh_hosts=allowed_ssh_hosts,
         scan_inner_symlinks=True,
         java_proxy_integration=False,
         rw_dirs=(),
