@@ -112,6 +112,13 @@ let
     else
       allowGpu;
 
+  validateScanInnerSymlinks =
+    scanInnerSymlinks:
+    if !(builtins.isBool scanInnerSymlinks) then
+      builtins.throw "${errorPrefix} scanInnerSymlinks must be a boolean"
+    else
+      scanInnerSymlinks;
+
   validateJavaProxyIntegration =
     { javaProxyIntegration, allowedDomains }:
     if !(builtins.isBool javaProxyIntegration) then
@@ -332,6 +339,7 @@ in
   validateAllowUnixSockets = validateAllowUnixSockets;
   validateAllowHeadlessBrowsers = validateAllowHeadlessBrowsers;
   validateAllowGpu = validateAllowGpu;
+  validateScanInnerSymlinks = validateScanInnerSymlinks;
   validateJavaProxyIntegration = validateJavaProxyIntegration;
   validateWorkspaceDir = validateWorkspaceDir;
   validateProxyRedirects = validateProxyRedirects;

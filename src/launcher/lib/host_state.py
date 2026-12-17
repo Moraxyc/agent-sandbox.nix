@@ -241,6 +241,8 @@ def _get_declared_paths(
     mode: Literal["rw", "ro"],
     kind: Literal["dir", "file"],
     masked: Sequence[MaskedPath],
+    *,
+    scan_inner_symlinks: bool = True,
 ) -> list[DeclaredPath]:
     environ = dict(os.environ)
     paths: list[DeclaredPath] = []
@@ -272,7 +274,11 @@ def _get_declared_paths(
                 # every store target is already bound. A directory inside the
                 # store is still scanned: its targets elsewhere in the store
                 # need binding.
-                if expanded.is_absolute() and not _NIX_STORE.is_relative_to(expanded):
+                if (
+                    scan_inner_symlinks
+                    and expanded.is_absolute()
+                    and not _NIX_STORE.is_relative_to(expanded)
+                ):
                     print(
                         f"{INFO_PREFIX} scanning {mode}Dir {expanded} for symlinks",
                         file=sys.stderr,
@@ -548,9 +554,13 @@ def _common_host_state(
     masked_paths += _get_masked_paths(spec.masked_files, "file", git)
 
     declared_paths: list[DeclaredPath] = []
-    declared_paths += _get_declared_paths(spec.rw_dirs, "rw", "dir", masked_paths)
+    declared_paths += _get_declared_paths(
+        spec.rw_dirs, "rw", "dir", masked_paths, scan_inner_symlinks=spec.scan_inner_symlinks
+    )
     declared_paths += _get_declared_paths(spec.rw_files, "rw", "file", masked_paths)
-    declared_paths += _get_declared_paths(spec.ro_dirs, "ro", "dir", masked_paths)
+    declared_paths += _get_declared_paths(
+        spec.ro_dirs, "ro", "dir", masked_paths, scan_inner_symlinks=spec.scan_inner_symlinks
+    )
     declared_paths += _get_declared_paths(spec.ro_files, "ro", "file", masked_paths)
 
     git_masked = False
