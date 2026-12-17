@@ -166,6 +166,11 @@ def make_host_darwin(
     nix_daemon_socket: Path | None = None,
     nix_sandbox_setting: Literal["true", "false", "relaxed"] | None = None,
     nix_user_is_trusted: bool | None = None,
+    ssh_agent_socket: Path | None = None,
+    ssh_agent_raw: str | None = None,
+    ssh_config: Path | None = None,
+    ssh_known_hosts: Path | None = None,
+    ssh_warnings: tuple[str, ...] = (),
 ) -> HostStateDarwin:
     return HostStateDarwin(
         workspace_dir=workspace_dir,
@@ -186,6 +191,11 @@ def make_host_darwin(
         nix_daemon_socket=nix_daemon_socket,
         nix_sandbox_setting=nix_sandbox_setting,
         nix_user_is_trusted=nix_user_is_trusted,
+        ssh_agent_socket=ssh_agent_socket,
+        ssh_agent_raw=ssh_agent_raw,
+        ssh_config=ssh_config,
+        ssh_known_hosts=ssh_known_hosts,
+        ssh_warnings=ssh_warnings,
         tty=None,
     )
 
@@ -205,6 +215,11 @@ def make_host_linux(
     no_new_privs: bool = False,
     gpu_dev_paths: tuple[Path, ...] = (),
     gpu_ro_paths: tuple[Path, ...] = (),
+    ssh_agent_socket: Path | None = None,
+    ssh_agent_raw: str | None = None,
+    ssh_config: Path | None = None,
+    ssh_known_hosts: Path | None = None,
+    ssh_warnings: tuple[str, ...] = (),
 ) -> HostStateLinux:
     return HostStateLinux(
         workspace_dir=_HOME / "project",
@@ -225,6 +240,11 @@ def make_host_linux(
         nix_daemon_socket=nix_daemon_socket,
         nix_sandbox_setting=None,
         nix_user_is_trusted=None,
+        ssh_agent_socket=ssh_agent_socket,
+        ssh_agent_raw=ssh_agent_raw,
+        ssh_config=ssh_config,
+        ssh_known_hosts=ssh_known_hosts,
+        ssh_warnings=ssh_warnings,
         resolv_conf_names_loopback=False,
         systemd_resolv_conf=None,
         machine=machine,
@@ -236,9 +256,16 @@ def make_host_linux(
 
 
 def make_session(
-    *, proxy_port: int | None = None, java_truststore: Path | None = None
+    *,
+    proxy_port: int | None = None,
+    ssh_proxy_port: int | None = None,
+    java_truststore: Path | None = None,
 ) -> SessionState:
-    proxy = None if proxy_port is None else ProxyState(port=proxy_port, pid=1)
+    proxy = (
+        None
+        if proxy_port is None
+        else ProxyState(port=proxy_port, ssh_port=ssh_proxy_port, pid=1)
+    )
     return SessionState(
         session_dir=_SESSION_DIR,
         proxy=proxy,
@@ -249,9 +276,16 @@ def make_session(
 
 
 def make_session_darwin(
-    *, proxy_port: int | None = None, java_truststore: Path | None = None
+    *,
+    proxy_port: int | None = None,
+    ssh_proxy_port: int | None = None,
+    java_truststore: Path | None = None,
 ) -> SessionStateDarwin:
-    proxy = None if proxy_port is None else ProxyState(port=proxy_port, pid=1)
+    proxy = (
+        None
+        if proxy_port is None
+        else ProxyState(port=proxy_port, ssh_port=ssh_proxy_port, pid=1)
+    )
     return SessionStateDarwin(
         session_dir=_SESSION_DIR,
         proxy=proxy,
