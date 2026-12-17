@@ -12,6 +12,9 @@
   allowUnixSockets,
   allowHeadlessBrowsers,
   allowGpu,
+  allowSsh,
+  allowSshAgent,
+  allowedSshHosts,
   scanInnerSymlinks,
   javaProxyIntegration,
   rwDirs,
@@ -99,6 +102,12 @@ let
         openssl = opensslBinary;
       };
 
+  sshAllowlistFile =
+    if allowedSshHosts == [ ] then
+      null
+    else
+      pkgs.writeText "sandbox-ssh-allowlist.json" (builtins.toJSON allowedSshHosts);
+
   # Omitted when allowedDomains is unset, so an unrestricted wrapper does
   # not carry the Go proxy in its closure.
   proxy =
@@ -108,6 +117,9 @@ let
       {
         binary = "${sandboxProxy}/bin/sandbox-proxy";
         allowlist_file = "${mkAllowlistFile allowedDomains}";
+        ssh_allowlist_file = if sshAllowlistFile == null then null else "${sshAllowlistFile}";
+        ssh_connect_binary =
+          if allowedSshHosts == [ ] then null else "${sandboxProxy}/bin/sandbox-ssh-connect";
         redirects = _proxyRedirects;
       };
 
@@ -135,6 +147,9 @@ let
     allow_unix_sockets = allowUnixSockets;
     allow_headless_browsers = allowHeadlessBrowsers;
     allow_gpu = allowGpu;
+    allow_ssh = allowSsh;
+    allow_ssh_agent = allowSshAgent;
+    allowed_ssh_hosts = allowedSshHosts;
     scan_inner_symlinks = scanInnerSymlinks;
     java_proxy_integration = javaProxyIntegration;
     rw_dirs = rwDirs;
