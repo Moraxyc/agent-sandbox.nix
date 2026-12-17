@@ -148,6 +148,72 @@ def test_restricted_mode_leaves_dns_to_the_proxy() -> None:
         restricted.bwrap_args, ["--ro-bind", str(spec.empty_file), "/etc/resolv.conf"]
     )
     assert _contains_run(open_mode.bwrap_args, ["--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf"])
+    assert "--dns-forward" not in open_mode.argv_before_env
+    assert open_mode.resolv_conf is None
+
+
+def test_open_mode_uses_usable_systemd_resolv_conf_when_present() -> None:
+    systemd_resolv = Path("/run/systemd/resolve/resolv.conf")
+    host = make_host_linux(
+        resolv_conf_names_loopback=True,
+        resolv_conf_lines=("nameserver 127.0.0.53",),
+        systemd_resolv_conf=systemd_resolv,
+    )
+
+    config = compute_launch_config(make_spec_linux(), host, make_session())
+
+    assert _contains_run(config.bwrap_args, ["--ro-bind", str(systemd_resolv), "/etc/resolv.conf"])
+    assert "--dns-forward" not in config.argv_before_env
+    assert config.resolv_conf is None
+
+
+def test_open_mode_forwards_loopback_dns_via_pasta_when_systemd_resolv_is_unusable() -> None:
+    session = make_session()
+    host = make_host_linux(
+        resolv_conf_names_loopback=True,
+        resolv_conf_lines=(
+            "# stub resolv.conf",
+            "nameserver 127.0.0.53",
+            "nameserver 8.8.8.8",
+            "options edns0 trust-ad",
+            "search s.mxme.link internal",
+        ),
+        systemd_resolv_conf=None,
+    )
+
+    config = compute_launch_config(make_spec_linux(), host, session)
+
+    assert _contains_run(
+        config.bwrap_args,
+        ["--ro-bind", str(session.session_dir / "resolv.conf"), "/etc/resolv.conf"],
+    )
+    assert _contains_run(
+        config.argv_before_env,
+        ["--dns-forward", "10.0.2.3", "--dns-host", "127.0.0.53"],
+    )
+    assert config.resolv_conf is not None
+    assert "nameserver 10.0.2.3" in config.resolv_conf
+    assert "nameserver 8.8.8.8" in config.resolv_conf
+    assert "127.0.0.53" not in config.resolv_conf
+    assert "options edns0 trust-ad" in config.resolv_conf
+    assert "search s.mxme.link internal" in config.resolv_conf
+
+
+def test_restricted_mode_ignores_loopback_dns_forwarding() -> None:
+    spec = make_spec_linux()
+    host = make_host_linux(
+        resolv_conf_names_loopback=True,
+        resolv_conf_lines=("nameserver 127.0.0.53",),
+        systemd_resolv_conf=None,
+    )
+
+    config = compute_launch_config(spec, host, make_session(proxy_port=1))
+
+    assert _contains_run(
+        config.bwrap_args, ["--ro-bind", str(spec.empty_file), "/etc/resolv.conf"]
+    )
+    assert "--dns-forward" not in config.argv_before_env
+    assert config.resolv_conf is None
 
 
 def test_the_unix_socket_filter_is_loaded_only_when_sockets_are_off() -> None:
