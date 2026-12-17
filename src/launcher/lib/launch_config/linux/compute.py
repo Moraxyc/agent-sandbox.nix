@@ -227,6 +227,11 @@ def _get_bwrap_args(
     args += ["--ro-bind", str(spec.empty_file), "/proc/cmdline"]
     args += ["--ro-bind", str(spec.empty_file), "/proc/sys/kernel/random/boot_id"]
     args += ["--dev", "/dev"]
+    if spec.allow_gpu:
+        for path in host.gpu_dev_paths:
+            args += ["--dev-bind", str(path), str(path)]
+        for path in host.gpu_ro_paths:
+            args += ["--ro-bind", str(path), str(path)]
     args += ["--tmpfs", str(SANDBOX_TMPDIR)]
     args += ["--tmpfs", str(host.real_home)]
     declared_env = session.session_dir / DECLARED_ENV_DIR / DECLARED_ENV

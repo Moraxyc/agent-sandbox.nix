@@ -8,6 +8,7 @@ import pytest
 from launcher.lib import host_state
 from launcher.lib.constants import INFO_PREFIX
 from launcher.lib.host_state import (
+    _get_gpu_paths,
     _parse_nix_sandbox_setting,
     _parse_nix_user_is_trusted,
     _get_workspace_dir,
@@ -173,3 +174,7 @@ def test_a_scanned_directory_is_logged_before_the_scan(
 
     assert logged == [f"{INFO_PREFIX} scanning {mode}Dir {directory} for symlinks\n"]
     assert capsys.readouterr().err == ""
+
+
+def test_gpu_paths_are_empty_when_disabled() -> None:
+    assert _get_gpu_paths(False) == ((), ())
