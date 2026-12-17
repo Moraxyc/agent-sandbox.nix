@@ -115,9 +115,32 @@ def test_the_proxy_receives_the_credentials_on_stdin(tmp_path: Path) -> None:
     state = create_proxy_state(spec, tmp_path, {"GH_TOKEN": "real"})
     kill_proxy(state)
 
-    assert state is not None and state.port == 1234
+    assert state is not None and state.port == 1234 and state.ssh_port is None
     received = json.loads((tmp_path / f"{CA_CERT}.stdin").read_text())
     assert received == {"api.github.com": [{"header": "Authorization", "value": "Bearer real"}]}
+
+
+def test_the_proxy_passes_ssh_allowlist_and_reads_both_ports(tmp_path: Path) -> None:
+    binary = tmp_path / "sandbox-proxy"
+    binary.write_text('#!/bin/sh\nprintf %s "$4" > "$2.ssh_arg"\necho "1234 5678"\n')
+    binary.chmod(0o755)
+    ssh_allowlist = tmp_path / "ssh-allowlist.json"
+    proxy = ProxySpec(
+        binary=binary,
+        allowlist_file=tmp_path / "allowlist.json",
+        ssh_allowlist_file=ssh_allowlist,
+        ssh_connect_binary=tmp_path / "sandbox-ssh-connect",
+        redirects={},
+    )
+    spec = dataclasses.replace(make_spec_linux(), proxy=proxy)
+
+    state = create_proxy_state(spec, tmp_path, {})
+    kill_proxy(state)
+
+    assert state is not None
+    assert state.port == 1234
+    assert state.ssh_port == 5678
+    assert (tmp_path / f"{CA_CERT}.ssh_arg").read_text() == str(ssh_allowlist)
 
 
 _PROXY = ProxySpec(
