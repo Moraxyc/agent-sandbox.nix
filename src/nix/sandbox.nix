@@ -97,6 +97,10 @@ let
       allowHeadlessBrowsers,
       allowGpu,
       scanInnerSymlinks,
+      optionalRwDirs,
+      optionalRwFiles,
+      optionalRoDirs,
+      optionalRoFiles,
       javaProxyIntegration,
       workspaceDir,
       symlinkScanExcludes,
@@ -110,18 +114,26 @@ let
             builtins.seq allowHeadlessBrowsers (
               builtins.seq allowGpu (
                 builtins.seq scanInnerSymlinks (
-                  builtins.seq javaProxyIntegration (
-                    builtins.seq workspaceDir (
-                      builtins.seq symlinkScanExcludes (
-                        builtins.seq proxyRedirects (
-                          builtins.seq injectedCredentials (
-                            pkgs.runCommand outName { meta.mainProgram = outName; } ''
-                              mkdir -p $out/bin
-                              install -m755 ${launchScript} $out/bin/${outName}
-                            ''
-                            // {
-                              buildSpec = buildSpec;
-                            }
+                  builtins.seq optionalRwDirs (
+                    builtins.seq optionalRwFiles (
+                      builtins.seq optionalRoDirs (
+                        builtins.seq optionalRoFiles (
+                          builtins.seq javaProxyIntegration (
+                            builtins.seq workspaceDir (
+                              builtins.seq symlinkScanExcludes (
+                                builtins.seq proxyRedirects (
+                                  builtins.seq injectedCredentials (
+                                    pkgs.runCommand outName { meta.mainProgram = outName; } ''
+                                      mkdir -p $out/bin
+                                      install -m755 ${launchScript} $out/bin/${outName}
+                                    ''
+                                    // {
+                                      buildSpec = buildSpec;
+                                    }
+                                  )
+                                )
+                              )
+                            )
                           )
                         )
                       )
@@ -150,6 +162,10 @@ in
   rwFiles ? [ ],
   roDirs ? [ ],
   roFiles ? [ ],
+  optionalRwDirs ? [ ],
+  optionalRwFiles ? [ ],
+  optionalRoDirs ? [ ],
+  optionalRoFiles ? [ ],
   maskedDirs ? [ ],
   maskedFiles ? [ ],
   symlinkScanExcludes ? [ ],
@@ -199,6 +215,11 @@ let
 
   validatedScanInnerSymlinks = validate.validateScanInnerSymlinks scanInnerSymlinks;
 
+  validatedOptionalRwDirs = validate.validateOptionalBindList "optionalRwDirs" optionalRwDirs;
+  validatedOptionalRwFiles = validate.validateOptionalBindList "optionalRwFiles" optionalRwFiles;
+  validatedOptionalRoDirs = validate.validateOptionalBindList "optionalRoDirs" optionalRoDirs;
+  validatedOptionalRoFiles = validate.validateOptionalBindList "optionalRoFiles" optionalRoFiles;
+
   validatedJavaProxyIntegration = validate.validateJavaProxyIntegration {
     javaProxyIntegration = javaProxyIntegration;
     allowedDomains = allowedDomains;
@@ -237,6 +258,10 @@ let
     rwFiles = rwFiles;
     roDirs = roDirs;
     roFiles = roFiles;
+    optionalRwDirs = validatedOptionalRwDirs;
+    optionalRwFiles = validatedOptionalRwFiles;
+    optionalRoDirs = validatedOptionalRoDirs;
+    optionalRoFiles = validatedOptionalRoFiles;
     maskedDirs = maskedDirs;
     maskedFiles = maskedFiles;
     symlinkScanExcludes = validatedSymlinkScanExcludes;
@@ -286,6 +311,10 @@ mkWrapper {
   allowHeadlessBrowsers = validatedAllowHeadlessBrowsers;
   allowGpu = validatedAllowGpu;
   scanInnerSymlinks = validatedScanInnerSymlinks;
+  optionalRwDirs = validatedOptionalRwDirs;
+  optionalRwFiles = validatedOptionalRwFiles;
+  optionalRoDirs = validatedOptionalRoDirs;
+  optionalRoFiles = validatedOptionalRoFiles;
   javaProxyIntegration = validatedJavaProxyIntegration;
   workspaceDir = validatedWorkspaceDir;
   symlinkScanExcludes = validatedSymlinkScanExcludes;

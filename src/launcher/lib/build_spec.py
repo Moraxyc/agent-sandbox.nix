@@ -149,6 +149,10 @@ class SandboxBuildSpec:
     rw_files: tuple[str, ...]
     ro_dirs: tuple[str, ...]
     ro_files: tuple[str, ...]
+    optional_rw_dirs: tuple[str, ...]
+    optional_rw_files: tuple[str, ...]
+    optional_ro_dirs: tuple[str, ...]
+    optional_ro_files: tuple[str, ...]
     masked_dirs: tuple[str, ...]
     masked_files: tuple[str, ...]
     symlink_scan_excludes: tuple[str, ...]
@@ -202,6 +206,10 @@ class _CommonBuildSpec(TypedDict):
     rw_files: tuple[str, ...]
     ro_dirs: tuple[str, ...]
     ro_files: tuple[str, ...]
+    optional_rw_dirs: tuple[str, ...]
+    optional_rw_files: tuple[str, ...]
+    optional_ro_dirs: tuple[str, ...]
+    optional_ro_files: tuple[str, ...]
     masked_dirs: tuple[str, ...]
     masked_files: tuple[str, ...]
     symlink_scan_excludes: tuple[str, ...]
@@ -252,6 +260,10 @@ def _common_build_spec(data: Mapping[str, Any]) -> _CommonBuildSpec:
         rw_files=tuple(data["rw_files"]),
         ro_dirs=tuple(data["ro_dirs"]),
         ro_files=tuple(data["ro_files"]),
+        optional_rw_dirs=tuple(data["optional_rw_dirs"]),
+        optional_rw_files=tuple(data["optional_rw_files"]),
+        optional_ro_dirs=tuple(data["optional_ro_dirs"]),
+        optional_ro_files=tuple(data["optional_ro_files"]),
         masked_dirs=tuple(data["masked_dirs"]),
         masked_files=tuple(data["masked_files"]),
         symlink_scan_excludes=tuple(data["symlink_scan_excludes"]),

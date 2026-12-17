@@ -152,6 +152,13 @@ let
     else
       scanInnerSymlinks;
 
+  validateOptionalBindList =
+    name: value:
+    if !(builtins.isList value) || !(builtins.all builtins.isString value) then
+      builtins.throw "${errorPrefix} ${name} must be a list of path strings"
+    else
+      value;
+
   validateJavaProxyIntegration =
     { javaProxyIntegration, allowedDomains }:
     if !(builtins.isBool javaProxyIntegration) then
@@ -388,6 +395,7 @@ in
   validateAllowHeadlessBrowsers = validateAllowHeadlessBrowsers;
   validateAllowGpu = validateAllowGpu;
   validateScanInnerSymlinks = validateScanInnerSymlinks;
+  validateOptionalBindList = validateOptionalBindList;
   validateJavaProxyIntegration = validateJavaProxyIntegration;
   validateWorkspaceDir = validateWorkspaceDir;
   validateSymlinkScanExcludes = validateSymlinkScanExcludes;
