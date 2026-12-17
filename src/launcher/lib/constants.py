@@ -13,6 +13,7 @@ SECCOMP_FILTER = "seccomp.bpf"
 SECCOMP_FD = 9
 SECRETS_FD = 3
 PASSWD = "passwd"
+RESOLV_CONF = "resolv.conf"
 CA_BUNDLE = "ca-bundle.pem"
 CA_CERT = "ca-cert.pem"
 NSS_DB = "nssdb"

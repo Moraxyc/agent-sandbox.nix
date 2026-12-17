@@ -15,6 +15,7 @@ from launcher.lib.constants import (
     NETWORK,
     PASSWD,
     PROXY_PID,
+    RESOLV_CONF,
     SEATBELT_PROFILE,
     SECCOMP_FILTER,
     SSH_CONFIG,
@@ -137,6 +138,10 @@ def write_launch_config_linux(
         session.session_dir / BWRAP_ARGS, format_bwrap_args(config.bwrap_args)
     )
 
+    if config.resolv_conf is not None:
+        (session.session_dir / RESOLV_CONF).write_text(
+            config.resolv_conf, encoding="utf-8"
+        )
     if config.seccomp_program is not None:
         (session.session_dir / SECCOMP_FILTER).write_bytes(config.seccomp_program)
     (session.session_dir / NETWORK).write_text(
