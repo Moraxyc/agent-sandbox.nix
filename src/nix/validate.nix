@@ -138,6 +138,13 @@ let
     else
       allowHeadlessBrowsers;
 
+  validateAllowGpu =
+    allowGpu:
+    if !(builtins.isBool allowGpu) then
+      builtins.throw "${errorPrefix} allowGpu must be a boolean"
+    else
+      allowGpu;
+
   validateJavaProxyIntegration =
     { javaProxyIntegration, allowedDomains }:
     if !(builtins.isBool javaProxyIntegration) then
@@ -372,6 +379,7 @@ in
   validatePublishedPorts = validatePublishedPorts;
   validateAllowUnixSockets = validateAllowUnixSockets;
   validateAllowHeadlessBrowsers = validateAllowHeadlessBrowsers;
+  validateAllowGpu = validateAllowGpu;
   validateJavaProxyIntegration = validateJavaProxyIntegration;
   validateWorkspaceDir = validateWorkspaceDir;
   validateSymlinkScanExcludes = validateSymlinkScanExcludes;
