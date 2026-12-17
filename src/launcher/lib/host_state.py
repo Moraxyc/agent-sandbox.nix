@@ -288,6 +288,8 @@ def _get_declared_paths(
     kind: Literal["dir", "file"],
     masked: Sequence[MaskedPath],
     symlink_scan_excludes: tuple[set[str], set[Path]] | None = None,
+    *,
+    scan_inner_symlinks: bool = True,
 ) -> list[DeclaredPath]:
     environ = dict(os.environ)
     paths: list[DeclaredPath] = []
@@ -319,7 +321,11 @@ def _get_declared_paths(
                 # every store target is already bound. A directory inside the
                 # store is still scanned: its targets elsewhere in the store
                 # need binding.
-                if expanded.is_absolute() and not _NIX_STORE.is_relative_to(expanded):
+                if (
+                    scan_inner_symlinks
+                    and expanded.is_absolute()
+                    and not _NIX_STORE.is_relative_to(expanded)
+                ):
                     if not _is_scan_excluded(expanded, symlink_scan_excludes):
                         print(
                             f"{INFO_PREFIX} scanning {mode}Dir {expanded} for symlinks",
@@ -602,11 +608,21 @@ def _common_host_state(
     symlink_scan_excludes = _get_symlink_scan_excludes(spec.symlink_scan_excludes)
     declared_paths: list[DeclaredPath] = []
     declared_paths += _get_declared_paths(
-        spec.rw_dirs, "rw", "dir", masked_paths, symlink_scan_excludes
+        spec.rw_dirs,
+        "rw",
+        "dir",
+        masked_paths,
+        symlink_scan_excludes,
+        scan_inner_symlinks=spec.scan_inner_symlinks,
     )
     declared_paths += _get_declared_paths(spec.rw_files, "rw", "file", masked_paths)
     declared_paths += _get_declared_paths(
-        spec.ro_dirs, "ro", "dir", masked_paths, symlink_scan_excludes
+        spec.ro_dirs,
+        "ro",
+        "dir",
+        masked_paths,
+        symlink_scan_excludes,
+        scan_inner_symlinks=spec.scan_inner_symlinks,
     )
     declared_paths += _get_declared_paths(spec.ro_files, "ro", "file", masked_paths)
 
