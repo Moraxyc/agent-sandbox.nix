@@ -16,11 +16,18 @@ from launcher.lib.build_spec import (
     SandboxBuildSpecDarwin,
     SandboxBuildSpecLinux,
 )
-from launcher.lib.constants import CA_CERT, JAVA_TRUSTSTORE, LAUNCH_PID, SESSION_RETENTION
+from launcher.lib.constants import (
+    CA_CERT,
+    JAVA_TRUSTSTORE,
+    LAUNCH_PID,
+    NSS_DB,
+    SESSION_RETENTION,
+)
 from launcher.lib.session_state import (
     _prune_sessions_root,
     _start_proxy,
     create_java_truststore,
+    create_nss_db,
     create_proxy_state,
     kill_proxy,
 )
@@ -202,3 +209,67 @@ def test_a_failed_openssl_refuses_the_launch(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit, match="openssl pkcs12 exited with status 3: bad input"):
         create_java_truststore(spec, tmp_path, tmp_path)
+
+
+def test_create_nss_db_stages_on_runtime_dir_and_copies_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir()
+    session_dir = tmp_path / "session"
+    session_dir.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    certutil = tmp_path / "certutil"
+    certutil.write_text(
+        "#!/bin/sh\n"
+        f"echo \"$2\" >> '{tmp_path / 'db-args'}'\n"
+        'db="${2#sql:}"\n'
+        'if [ "$3" = "-N" ]; then\n'
+        '  printf key > "$db/key4.db"\n'
+        "else\n"
+        '  printf cert > "$db/cert9.db"\n'
+        "fi\n"
+    )
+    certutil.chmod(0o755)
+
+    spec = dataclasses.replace(
+        make_spec_linux(),
+        allow_headless_browsers=("chromium",),
+        proxy=_PROXY,
+        dependencies=dataclasses.replace(make_spec_linux().dependencies, certutil=certutil),
+    )
+
+    nss_db = create_nss_db(spec, session_dir)
+    seen_dbs = (tmp_path / "db-args").read_text().splitlines()
+
+    assert nss_db == session_dir / NSS_DB
+    assert (nss_db / "key4.db").read_text() == "key"
+    assert (nss_db / "cert9.db").read_text() == "cert"
+    assert all(db.startswith(f"sql:{runtime_dir}/agent-sandbox-nssdb-") for db in seen_dbs)
+    assert list(runtime_dir.iterdir()) == []
+
+
+def test_create_nss_db_falls_back_when_no_staging_dir_is_writable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    session_dir = tmp_path / "session"
+    session_dir.mkdir()
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr("launcher.lib.session_state._nss_db_staging_parents", lambda: ())
+
+    certutil = tmp_path / "certutil"
+    certutil.write_text('#!/bin/sh\nprintf ok > "${2#sql:}/cert9.db"\n')
+    certutil.chmod(0o755)
+
+    spec = dataclasses.replace(
+        make_spec_linux(),
+        allow_headless_browsers=("chromium",),
+        proxy=_PROXY,
+        dependencies=dataclasses.replace(make_spec_linux().dependencies, certutil=certutil),
+    )
+
+    nss_db = create_nss_db(spec, session_dir)
+
+    assert nss_db == session_dir / NSS_DB
+    assert (nss_db / "cert9.db").read_text() == "ok"
