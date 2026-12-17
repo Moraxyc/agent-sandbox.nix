@@ -21,6 +21,7 @@ import (
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +55,24 @@ type Credential struct {
 }
 
 type Credentials map[string][]Credential
+
+type SSHAllowEntry struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+}
+
+type SSHTarget struct {
+	Host string
+	Port string
+}
+
+func (t SSHTarget) String() string {
+	return net.JoinHostPort(t.Host, t.Port)
+}
+
+// Exact (host, port) allowlist for raw TCP SSH tunnels. No suffix matching or
+// wildcards: permitting github.com:22 never permits *.github.com or other ports.
+type SSHConfig map[SSHTarget]bool
 
 // lowerASCII folds only ASCII, where strings.ToLower folds Unicode: under a
 // Unicode fold U+212A KELVIN SIGN lowercases to "k" and U+0130 to "i", so a
@@ -671,6 +690,89 @@ func tunnel(clientR io.Reader, clientW io.Writer, upstreamR io.Reader, upstreamW
 	<-done
 }
 
+type closeWriter interface {
+	CloseWrite() error
+}
+
+func closeWriteOrClose(c net.Conn) {
+	if cw, ok := c.(closeWriter); ok {
+		cw.CloseWrite()
+	} else {
+		c.Close()
+	}
+}
+
+// tunnelTCP preserves TCP half-close so an SSH client or git transport that
+// closes stdin still drains all trailing output from the remote server.
+func tunnelTCP(clientR io.Reader, clientConn, upstreamConn net.Conn) {
+	done := make(chan struct{}, 2)
+	go func() {
+		io.Copy(upstreamConn, clientR)
+		closeWriteOrClose(upstreamConn)
+		done <- struct{}{}
+	}()
+	go func() {
+		io.Copy(clientConn, upstreamConn)
+		closeWriteOrClose(clientConn)
+		done <- struct{}{}
+	}()
+	<-done
+	<-done
+}
+
+func canonicalSSHHost(host string) string {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return normaliseHost(host)
+}
+
+func loadSSHConfig(path string) (SSHConfig, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var entries []SSHAllowEntry
+	if err := json.NewDecoder(f).Decode(&entries); err != nil {
+		return nil, fmt.Errorf("parse ssh config: %w", err)
+	}
+	cfg := make(SSHConfig, len(entries))
+	for _, entry := range entries {
+		if entry.Host == "" || hasNonASCII(entry.Host) {
+			return nil, fmt.Errorf("invalid ssh host %q", entry.Host)
+		}
+		if entry.Port < 1 || entry.Port > 65535 {
+			return nil, fmt.Errorf("invalid ssh port %d for %q", entry.Port, entry.Host)
+		}
+		target := SSHTarget{
+			Host: canonicalSSHHost(entry.Host),
+			Port: strconv.Itoa(entry.Port),
+		}
+		cfg[target] = true
+	}
+	return cfg, nil
+}
+
+func lookupSSHRedirect(target SSHTarget, redirects Redirects) (string, bool) {
+	if addr, ok := redirects[lowerASCII(target.String())]; ok {
+		return addr, true
+	}
+	return lookupRedirect(target.Host, redirects)
+}
+
+func logSSHAllowed(target SSHTarget) {
+	line := "SSH " + target.String()
+	if firstContact(line) {
+		fmt.Fprintf(os.Stderr, "%s allowed: %s\n", time.Now().Format(time.RFC3339), line)
+	}
+}
+
+func logSSHBlocked(target, reason string) {
+	fmt.Fprintf(os.Stderr, "%s blocked: SSH %s (%s)\n", time.Now().Format(time.RFC3339), target, reason)
+}
+
 // errBlockedAddress marks a policy refusal to dial, as distinct from a dial
 // that was attempted and failed, so callers answer 403 rather than 502.
 var errBlockedAddress = errors.New("host resolves to a blocked address")
@@ -766,13 +868,22 @@ func refuseConn(conn net.Conn) {
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: sandbox-proxy <config-file> <ca-cert-output-path> [listen-addr]")
+		fmt.Fprintln(os.Stderr, "usage: sandbox-proxy <config-file> <ca-cert-output-path> [listen-addr] [ssh-allowlist-file]")
 		os.Exit(1)
 	}
 	cfg, err := loadConfig(os.Args[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "load config:", err)
 		os.Exit(1)
+	}
+
+	var sshCfg SSHConfig
+	if len(os.Args) >= 5 && os.Args[4] != "" {
+		sshCfg, err = loadSSHConfig(os.Args[4])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "load ssh config:", err)
+			os.Exit(1)
+		}
 	}
 
 	redirects, err := parseRedirectEnv(os.Getenv("SANDBOX_PROXY_REDIRECT"))
@@ -814,14 +925,33 @@ func main() {
 		fmt.Fprintln(os.Stderr, "listen:", err)
 		os.Exit(1)
 	}
+
+	if sshCfg != nil {
+		sshLn, err := net.Listen("tcp", listenAddr+":0")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "listen ssh:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%d %d\n", ln.Addr().(*net.TCPAddr).Port, sshLn.Addr().(*net.TCPAddr).Port)
+		os.Stdout.Sync()
+
+		conns := make(chan struct{}, maxConns)
+		go acceptLoop(sshLn, conns, func(c net.Conn) {
+			handleSSH(c, sshCfg, redirects)
+		})
+		acceptLoop(ln, conns, func(c net.Conn) {
+			handle(c, cfg, ca, redirects, credentials)
+		})
+		return
+	}
+
 	fmt.Println(ln.Addr().(*net.TCPAddr).Port)
 	os.Stdout.Sync()
 
 	serve(ln, cfg, ca, redirects, credentials)
 }
 
-func serve(ln net.Listener, cfg Config, ca *certAuthority, redirects Redirects, credentials Credentials) {
-	conns := make(chan struct{}, maxConns)
+func acceptLoop(ln net.Listener, conns chan struct{}, onConn func(net.Conn)) {
 	var retryDelay time.Duration
 	for {
 		conn, err := ln.Accept()
@@ -850,7 +980,7 @@ func serve(ln net.Listener, cfg Config, ca *certAuthority, redirects Redirects, 
 		case conns <- struct{}{}:
 			go func() {
 				defer func() { <-conns }()
-				handle(conn, cfg, ca, redirects, credentials)
+				onConn(conn)
 			}()
 		default:
 			// In a goroutine, so one client that never reads its refusal
@@ -858,6 +988,88 @@ func serve(ln net.Listener, cfg Config, ca *certAuthority, redirects Redirects, 
 			go refuseConn(conn)
 		}
 	}
+}
+
+func serve(ln net.Listener, cfg Config, ca *certAuthority, redirects Redirects, credentials Credentials) {
+	conns := make(chan struct{}, maxConns)
+	acceptLoop(ln, conns, func(conn net.Conn) {
+		handle(conn, cfg, ca, redirects, credentials)
+	})
+}
+
+func handleSSH(conn net.Conn, sshCfg SSHConfig, redirects Redirects) {
+	defer conn.Close()
+	hlr := &headerLimitReader{r: conn}
+	br := bufio.NewReader(hlr)
+	hlr.arm()
+	req, err := http.ReadRequest(br)
+	hlr.disarm()
+	if err != nil {
+		return
+	}
+
+	if req.Method != http.MethodConnect {
+		logSSHBlocked(req.Host, "method not allowed")
+		writeStatus(conn, http.StatusMethodNotAllowed)
+		return
+	}
+	if req.URL.Host != "" && req.Host != req.URL.Host {
+		logSSHBlocked(req.Host, "host mismatch")
+		writeStatus(conn, http.StatusForbidden)
+		return
+	}
+	if hasNonASCII(req.Host) {
+		logSSHBlocked(req.Host, "non-ASCII host")
+		writeStatus(conn, http.StatusForbidden)
+		return
+	}
+	host, ok := hostOnly(req.Host)
+	port := portOf(req.Host)
+	if !ok || host == "" || port == "" {
+		logSSHBlocked(req.Host, "unreadable host:port")
+		writeStatus(conn, http.StatusForbidden)
+		return
+	}
+	portNum, err := strconv.Atoi(port)
+	if err != nil || portNum < 1 || portNum > 65535 || strconv.Itoa(portNum) != port {
+		logSSHBlocked(req.Host, "invalid port")
+		writeStatus(conn, http.StatusForbidden)
+		return
+	}
+
+	target := SSHTarget{Host: canonicalSSHHost(host), Port: port}
+	if !sshCfg[target] {
+		logSSHBlocked(target.String(), "host/port not allowed")
+		writeStatus(conn, http.StatusForbidden)
+		return
+	}
+
+	var dialAddr string
+	if addr, ok := lookupSSHRedirect(target, redirects); ok {
+		dialAddr = addr
+	} else {
+		vetted, err := resolveVetted(host, port)
+		if err != nil {
+			logSSHBlocked(target.String(), err.Error())
+			writeStatus(conn, dialFailureStatus(err))
+			return
+		}
+		dialAddr = vetted
+	}
+
+	upstream, err := net.DialTimeout("tcp", dialAddr, dialTimeout)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s upstream SSH dial error for %s: %v\n", time.Now().Format(time.RFC3339), target.String(), err)
+		writeStatus(conn, http.StatusBadGateway)
+		return
+	}
+	defer upstream.Close()
+
+	logSSHAllowed(target)
+	if _, err := fmt.Fprintf(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	tunnelTCP(br, conn, upstream)
 }
 
 func handle(conn net.Conn, cfg Config, ca *certAuthority, redirects Redirects, credentials Credentials) {

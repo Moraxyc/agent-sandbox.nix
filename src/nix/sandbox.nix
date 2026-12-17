@@ -8,6 +8,7 @@ let
   };
   scripts = import ./scripts.nix { pkgs = pkgs; };
   launcherPackage = import ./launcher.nix { pkgs = pkgs; };
+  sandboxProxy = import ./proxy.nix { pkgs = pkgs; };
   # Forces --norc --noprofile however bash is reached (SHELL, /bin/sh,
   # direct exec), so the sandboxed process cannot source /etc/bashrc or
   # /etc/profile.
@@ -253,6 +254,9 @@ let
     # coreutils supplies the /usr/bin/env symlink target, and is deliberately
     # not in implicitPackages so it does not leak into PATH.
     ++ (if platform == "linux" then [ pkgs.coreutils ] else [ ])
+    # sandbox-ssh-connect is invoked via SSH ProxyCommand inside the sandbox, so
+    # it belongs in the store closure without being added to PATH.
+    ++ (if validatedAllowedSshHosts != [ ] then [ sandboxProxy ] else [ ])
     ++ [ scripts.preEntryScript ]
   );
 
@@ -302,6 +306,7 @@ let
     closurePathsFile = closurePathsFile;
     preEntryScript = scripts.preEntryScript;
     bashWrapper = bashWrapper;
+    sandboxProxy = sandboxProxy;
     allowedDomains = allowedDomains;
     _proxyRedirects = validatedProxyRedirects;
     injectedCredentials = validatedInjectedCredentials;
