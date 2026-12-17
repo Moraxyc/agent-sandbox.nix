@@ -220,6 +220,9 @@ def make_host_linux(
     ssh_config: Path | None = None,
     ssh_known_hosts: Path | None = None,
     ssh_warnings: tuple[str, ...] = (),
+    resolv_conf_names_loopback: bool = False,
+    resolv_conf_lines: tuple[str, ...] = (),
+    systemd_resolv_conf: Path | None = None,
 ) -> HostStateLinux:
     return HostStateLinux(
         workspace_dir=_HOME / "project",
@@ -245,8 +248,9 @@ def make_host_linux(
         ssh_config=ssh_config,
         ssh_known_hosts=ssh_known_hosts,
         ssh_warnings=ssh_warnings,
-        resolv_conf_names_loopback=False,
-        systemd_resolv_conf=None,
+        resolv_conf_names_loopback=resolv_conf_names_loopback,
+        resolv_conf_lines=resolv_conf_lines,
+        systemd_resolv_conf=systemd_resolv_conf,
         machine=machine,
         ipv6_available=ipv6_available,
         no_new_privs=no_new_privs,
