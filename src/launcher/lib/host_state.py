@@ -114,6 +114,7 @@ class HostStateLinux(HostState):
     no_new_privs: bool
     gpu_dev_paths: tuple[Path, ...]
     gpu_ro_paths: tuple[Path, ...]
+    locale_archive: Path | None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -972,6 +973,18 @@ def _get_gpu_paths(allow_gpu: bool) -> tuple[tuple[Path, ...], tuple[Path, ...]]
     )
 
 
+def _read_host_locale_archive() -> Path | None:
+    raw = os.environ.get("LOCALE_ARCHIVE")
+    if not raw or not Path(raw).is_absolute():
+        return None
+    resolved = Path(os.path.realpath(raw))
+    # Restrict to /nix/store like symlink targets so an env var cannot widen
+    # the sandbox to arbitrary host files.
+    if not _path_is_file(resolved) or _NIX_STORE not in resolved.parents:
+        return None
+    return resolved
+
+
 def read_host_state_linux(spec: SandboxBuildSpecLinux) -> HostStateLinux:
     resolv_conf_lines = _read_resolv_conf_lines(RESOLV_CONF)
     gpu_dev_paths, gpu_ro_paths = _get_gpu_paths(spec.allow_gpu)
@@ -987,6 +1000,7 @@ def read_host_state_linux(spec: SandboxBuildSpecLinux) -> HostStateLinux:
         no_new_privs=_read_no_new_privs(),
         gpu_dev_paths=gpu_dev_paths,
         gpu_ro_paths=gpu_ro_paths,
+        locale_archive=_read_host_locale_archive(),
     )
 
 

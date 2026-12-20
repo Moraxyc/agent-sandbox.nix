@@ -201,6 +201,8 @@ def _get_computed_env(
     ]
     if host.term is not None:
         pairs.insert(1, f"TERM={host.term}")
+    if host.locale_archive is not None:
+        pairs.append(f"LOCALE_ARCHIVE={host.locale_archive}")
     if git is not None:
         pairs.append("AGENT_SANDBOX_GIT_ENABLED=1")
     if host.nix_daemon_socket is not None:
@@ -276,6 +278,11 @@ def _get_bwrap_args(
         args += ["--tmpfs", str(NIX_STORE)]
         for store_path in host.closure_paths:
             args += ["--ro-bind", str(store_path), str(store_path)]
+        if host.locale_archive is not None and not is_already_bound(
+            host.locale_archive, host.closure_paths
+        ):
+            locale_archive = str(host.locale_archive)
+            args += ["--ro-bind", locale_archive, locale_archive]
 
     args += ["--ro-bind", str(session.session_dir / PASSWD), str(SANDBOX_PASSWD)]
     args += ["--ro-bind", str(spec.hosts_file), "/etc/hosts"]

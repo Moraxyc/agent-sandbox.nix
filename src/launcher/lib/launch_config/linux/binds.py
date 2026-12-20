@@ -57,6 +57,8 @@ def get_bound_prefixes(
         prefixes.append(NIX_STORE)
     else:
         prefixes += list(host.closure_paths)
+        if host.locale_archive is not None:
+            prefixes.append(host.locale_archive)
 
     prefixes += [
         declared.expanded_path
