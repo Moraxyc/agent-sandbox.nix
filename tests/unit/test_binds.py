@@ -3,13 +3,17 @@ from pathlib import Path
 
 import pytest
 
-from harness.builders import make_host_linux
+from harness.builders import make_host_linux, make_spec_linux
 from launcher.lib.host_state import (
     WORKSPACE_INNER_SYMLINK_DEPTH,
     _get_declared_paths,
     _get_inner_symlinks,
 )
-from launcher.lib.launch_config.linux.binds import DeclaredBinds, get_declared_binds
+from launcher.lib.launch_config.linux.binds import (
+    DeclaredBinds,
+    get_bound_prefixes,
+    get_declared_binds,
+)
 
 
 def test_a_ro_dir_symlink_out_of_bounds_is_not_bound(
@@ -275,3 +279,11 @@ def test_a_dangling_workspace_symlink_out_of_bounds_gets_no_warning(
     binds = _workspace_binds(workspace)
 
     assert binds.warnings == ()
+
+
+def test_bound_prefixes_include_locale_archive_without_allow_nix() -> None:
+    archive = Path("/nix/store/ccc-glibc-locales/lib/locale/locale-archive")
+    host = make_host_linux(locale_archive=archive)
+
+    assert archive in get_bound_prefixes(make_spec_linux(allow_nix=False), host, None)
+    assert archive not in get_bound_prefixes(make_spec_linux(allow_nix=True), host, None)

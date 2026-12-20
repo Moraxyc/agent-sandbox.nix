@@ -219,6 +219,7 @@ def make_host_linux(
     no_new_privs: bool = False,
     gpu_dev_paths: tuple[Path, ...] = (),
     gpu_ro_paths: tuple[Path, ...] = (),
+    locale_archive: Path | None = None,
     ssh_agent_socket: Path | None = None,
     ssh_agent_raw: str | None = None,
     ssh_config: Path | None = None,
@@ -264,6 +265,7 @@ def make_host_linux(
         no_new_privs=no_new_privs,
         gpu_dev_paths=gpu_dev_paths,
         gpu_ro_paths=gpu_ro_paths,
+        locale_archive=locale_archive,
     )
 
 

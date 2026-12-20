@@ -15,6 +15,7 @@ from launcher.lib.host_state import (
     _parse_nix_user_is_trusted,
     _get_workspace_dir,
     _path_is_socket,
+    _read_host_locale_archive,
     _read_host_ssh_agent,
     _read_host_ssh_config,
     _read_host_ssh_file,
@@ -332,3 +333,40 @@ def test_resolv_conf_loopback_and_systemd_usability(tmp_path: Path) -> None:
     assert _read_usable_systemd_resolv_conf(usable_systemd) == usable_systemd
 
     assert _read_usable_systemd_resolv_conf(tmp_path / "missing.conf") is None
+
+
+def test_read_host_locale_archive_resolves_only_store_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    store_file = Path(os.path.realpath(os.__file__))
+    assert Path("/nix/store") in store_file.parents
+
+    monkeypatch.delenv("LOCALE_ARCHIVE", raising=False)
+    assert _read_host_locale_archive() is None
+
+    monkeypatch.setenv("LOCALE_ARCHIVE", "")
+    assert _read_host_locale_archive() is None
+
+    monkeypatch.setenv("LOCALE_ARCHIVE", "relative/locale-archive")
+    assert _read_host_locale_archive() is None
+
+    monkeypatch.setenv("LOCALE_ARCHIVE", str(tmp_path / "missing-archive"))
+    assert _read_host_locale_archive() is None
+
+    outside = tmp_path / "locale-archive"
+    outside.touch()
+    monkeypatch.setenv("LOCALE_ARCHIVE", str(outside))
+    assert _read_host_locale_archive() is None
+
+    dangling = tmp_path / "dangling-archive"
+    dangling.symlink_to(tmp_path / "nope")
+    monkeypatch.setenv("LOCALE_ARCHIVE", str(dangling))
+    assert _read_host_locale_archive() is None
+
+    monkeypatch.setenv("LOCALE_ARCHIVE", str(store_file.parent))
+    assert _read_host_locale_archive() is None
+
+    link = tmp_path / "store-locale-archive"
+    link.symlink_to(store_file)
+    monkeypatch.setenv("LOCALE_ARCHIVE", str(link))
+    assert _read_host_locale_archive() == store_file

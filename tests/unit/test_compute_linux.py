@@ -415,3 +415,35 @@ def test_ssh_tunnel_stages_host_config_instead_of_binding_store_path() -> None:
         ["--ro-bind", str(session.session_dir / "ssh-host-config"), "/tmp/sandbox-host-ssh-config"],
     )
     assert str(store_cfg) not in config.bwrap_args
+
+
+def test_locale_archive_is_passed_and_bound_only_when_needed() -> None:
+    archive = Path("/nix/store/ccc-glibc-locales/lib/locale/locale-archive")
+
+    without = compute_launch_config(make_spec_linux(), make_host_linux(), make_session())
+    assert "LOCALE_ARCHIVE" not in _env(without.argv_before_env)
+    assert str(archive) not in without.bwrap_args
+
+    unbound = compute_launch_config(
+        make_spec_linux(allow_nix=False),
+        make_host_linux(closure_paths=CLOSURE, locale_archive=archive),
+        make_session(),
+    )
+    assert _env(unbound.argv_before_env)["LOCALE_ARCHIVE"] == str(archive)
+    assert _contains_run(unbound.bwrap_args, ["--ro-bind", str(archive), str(archive)])
+
+    in_closure = compute_launch_config(
+        make_spec_linux(allow_nix=False),
+        make_host_linux(closure_paths=(archive.parents[2],), locale_archive=archive),
+        make_session(),
+    )
+    assert _env(in_closure.argv_before_env)["LOCALE_ARCHIVE"] == str(archive)
+    assert not _contains_run(in_closure.bwrap_args, ["--ro-bind", str(archive), str(archive)])
+
+    with_nix = compute_launch_config(
+        make_spec_linux(allow_nix=True),
+        make_host_linux(locale_archive=archive),
+        make_session(),
+    )
+    assert _env(with_nix.argv_before_env)["LOCALE_ARCHIVE"] == str(archive)
+    assert not _contains_run(with_nix.bwrap_args, ["--ro-bind", str(archive), str(archive)])
